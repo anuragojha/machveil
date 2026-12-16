@@ -1,0 +1,3533 @@
+diff --git a/include/common.h b/include/common.h
+index 1e0930a..2ebe510 100644
+--- a/include/common.h
++++ b/include/common.h
+@@ -8,7 +8,7 @@ typedef volatile u32 vu32;
+  * `T *P32 name`. Nothing on the N64 and in the 32-bit PC build; in the 64-bit PC build a 32-bit pointer
+  * (MSVC/clang __ptr32, widened with zero extension), so the game's data layouts stay the N64's. Everything
+  * the game points at lives below 4 GB there. docs/PORT_64BIT.md */
+-#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__))
++#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
+ #define TARGET_PC64 1  /* the 64-bit PC build (for the few spots that need their own code there) */
+ #define P32 __ptr32 __uptr
+ #else
+@@ -16,7 +16,14 @@ typedef volatile u32 vu32;
+ #endif
+ /* PC_ADDR(n): a 32-bit number the game turns into an address (a pointer returned or kept as an s32). The game's
+  * addresses are "negative" (0x90000000 up on PC, as on the N64), so the 64-bit PC build must widen it with zero
+- * extension, not sign extension. Nothing on the N64. tools/fix_addr.py adds it where tools/warn64.py says */
++ * extension, not sign extension. On AArch64, Ptr32Arm64 decodes (T *)((u32)(n)) to a 64-bit host pointer while
++ * keeping (s32)PC_ADDR(n) and (T *P32)PC_ADDR(n) as the 32-bit encoded token. */
++#if defined(TARGET_PC) && defined(__aarch64__)
++extern unsigned long g_xg2_ptr_base;
++static inline unsigned long xg2_pc_addr_decode(u32 w) {
++    return (w >= 0x80000000u) ? (g_xg2_ptr_base + (unsigned long)w) : (unsigned long)w;
++}
++#endif
+ #ifdef TARGET_PC
+ #define PC_ADDR(n) ((u32)(n))
+ #else
+@@ -36,9 +43,9 @@ unsigned int xg2_pc_to_n64(const void *p);
+  * pointer; converted to a normal function pointer first, the call is right. Nothing on the N64 or in the 32-bit
+  * PC build. tools/mark_calls.py adds it to every call through a pointer. Clang (Linux) keeps the 4-byte
+  * pointer's address space on the function type itself, so its conversion strips it (__typeof_unqual__, clang 19 on) */
+-#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__)) && defined(__clang__)
++#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)) && defined(__clang__)
+ #define PC_FN(f) ((__typeof_unqual__(*(f)) *)(f))
+-#elif defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__))
++#elif defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
+ #define PC_FN(f) ((__typeof__(*(f)) *)(f))
+ #else
+ #define PC_FN(f) (f)
+@@ -46,22 +53,13 @@ unsigned int xg2_pc_to_n64(const void *p);
+ /* PC_LNUM(D_00085388, 0x85388): a linker number (a size the game uses through a symbol's address). The 64-bit
+  * build's code reaches symbols relative to itself and can't hold one at a fixed low address: the number is used
+  * directly there. Nothing on the N64 or in the 32-bit PC build */
+-#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__))
++#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
+ #define PC_LNUM(sym, n) ((u8 *)(u64)(n))
+ #else
+ #define PC_LNUM(sym, n) (sym)
+ #endif
+-/* PC_PARAM_AS(T, P, name) / PC_PARAM_BITS(T, P, name): a parameter the function declares as T but every caller
+- * passes as P, a type of the same size from the other register class (a float for an s32, or the reverse). On
+- * the N64 both travel as the same 32 bits (after a non-float first argument, floats go in integer registers)
+- * and the function reads the bits; the 32-bit PC build passes both on the stack, the same. 64-bit conventions
+- * pass floats and numbers in different registers: there the parameter is declared as P (name##_pc) and
+- * PC_PARAM_BITS, first in the body (no ';'), gives the function its bits as T. tools/abi64_ast.py finds them */
+-/* The callers of one function don't always agree (one file types the value as a float, another as an s32: the
+- * same 32 bits on the N64). The definition takes what most callers pass; a file that passes the other type
+- * declares that parameter PC_DECL_AS(T, P) (its own type T, P in the 64-bit build) and passes PC_ARG_AS(T, P, e):
+- * the same bits, as a P. tools/fix_classes.py applies all three */
+-#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__))
++/* PC_PARAM_AS(T, P, name) / PC_PARAM_BITS(T, P, name) */
++#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
+ #define PC_PARAM_AS(T, P, name) P name##_pc
+ #define PC_PARAM_BITS(T, P, name) T name = ((union { P p; T t; }){name##_pc}).t;
+ #define PC_DECL_AS(T, P) P
+@@ -72,42 +70,38 @@ unsigned int xg2_pc_to_n64(const void *p);
+ #define PC_DECL_AS(T, P) T
+ #define PC_ARG_AS(T, P, e) (e)
+ #endif
+-/* PC_NUM_AS(T, e): a small number (s8, u8, s16, u16) passed to a function that takes more bytes than this file's
+- * declaration of it says: `s32 func_800DD004(s32, s8, s32);` for `s32 func_800DD004(s32 lo, s32 v, s32 hi)`. The
+- * N64 passes the value cut to T and widened to the whole register, and the function reads all of it. Windows
+- * passes only T's bytes; the function then reads leftovers above them (800DD9C4: -1 from the save became 255). So
+- * the PC builds declare the parameter as the function has it, PC_DECL_AS(T, P), and pass PC_NUM_AS(T, e): cut to
+- * T as the N64 did, then widened by the declaration. tools/argwidth.py finds such calls and --fix writes both */
+-#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__))
++/* PC_NUM_AS(T, e) */
++#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
+ #define PC_NUM_AS(T, e) ((T)(e))
+ #else
+ #define PC_NUM_AS(T, e) (e)
+ #endif
+-/* PC_N64_ARG(x): an argument the matched call leaves out that the N64 passed all the same (the register still
+- * held x, and the callee reads it). Nothing on the N64, so the call stays as matched; the PC builds pass x.
+- * tools/abi64_ast.py "count" finds such calls */
++/* PC_N64_ARG(x) */
+ #ifdef TARGET_PC
+ #define PC_N64_ARG(x) x
+ #else
+ #define PC_N64_ARG(x)
+ #endif
+-/* PC_DEFINED(stmt): gives a value the game leaves undefined, and never uses, a definite one (an output a path
+- * doesn't write, then stored: 80063F7C). The N64 kept whatever was there; each PC build would keep its own
+- * leftovers, which the replay tests comparing the builds (or runs) would count. Nothing on the N64 */
++/* PC_DEFINED(stmt) */
+ #ifdef TARGET_PC
+ #define PC_DEFINED(stmt) stmt
+ #else
+ #define PC_DEFINED(stmt)
+ #endif
+-/* PC_STDARG: the game's own va_list (80065958, 80066574) walks 4-byte argument slots in memory. 64-bit calling
+- * conventions don't lay variadic arguments out like that (Windows: 8-byte slots, register arguments stored only
+- * for the real va_start; Linux: registers saved apart from the stack ones), so the 64-bit build uses <stdarg.h>.
+- * PC_VA_PTR: an address the caller may have passed as an s32 (upper half undefined): the low 4 bytes, widened
+- * with zero extension */
+-#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__))
++/* PC_STDARG */
++#if defined(TARGET_PC) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
+ #define PC_STDARG 1
++#ifdef __aarch64__
++static inline void *xg2_va_ptr_decode(u64 raw) {
++    unsigned long lo = g_xg2_ptr_base + 0x80000000UL;
++    if (raw - lo < 0x80000000UL) return (void *)raw; /* already a 64-bit arena/image pointer */
++    return (void *)xg2_pc_addr_decode((u32)raw);     /* 32-bit encoded s32/u32 pointer or small int */
++}
++#define PC_VA_PTR(ap, T) ((T)xg2_va_ptr_decode(va_arg(ap, u64)))
++#else
+ #define PC_VA_PTR(ap, T) ((T)(u64)(u32)va_arg(ap, u64))
+ #endif
++#endif
+ #include "structs.h"
+ /* zero-size s32 member used only to give a byte struct 4-byte alignment (800D2638); not needed on PC */
+ #ifdef TARGET_PC
+diff --git a/port/CMakeLists.txt b/port/CMakeLists.txt
+index 2200eb1..d0bcab9 100644
+--- a/port/CMakeLists.txt
++++ b/port/CMakeLists.txt
+@@ -6,15 +6,32 @@ cmake_minimum_required(VERSION 3.26)
+ # the build under us: off, the build never touches the network. A new checkout installs the packages once
+ # (port/build.bat's and port/build_linux.sh's headers say how). vcpkg: $VCPKG_ROOT, else port/vcpkg
+ set(USE_AUTO_VCPKG OFF CACHE BOOL "" FORCE)
+-if(CMAKE_HOST_WIN32)
+-    set(VCPKG_TARGET_TRIPLET x64-windows-static CACHE STRING "")
+-else()
+-    set(VCPKG_TARGET_TRIPLET x64-linux CACHE STRING "")
+-endif()
+-if(DEFINED ENV{VCPKG_ROOT})
+-    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
++if(APPLE)
++    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
++        set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING "Minimum macOS deployment target" FORCE)
++    endif()
++    if(CMAKE_C_COMPILER AND NOT CMAKE_OBJC_COMPILER)
++        set(CMAKE_OBJC_COMPILER "${CMAKE_C_COMPILER}" CACHE FILEPATH "" FORCE)
++    endif()
++    if(CMAKE_CXX_COMPILER AND NOT CMAKE_OBJCXX_COMPILER)
++        set(CMAKE_OBJCXX_COMPILER "${CMAKE_CXX_COMPILER}" CACHE FILEPATH "" FORCE)
++    endif()
++    if(DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
++        set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
++    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
++        set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
++    endif()
+ else()
+-    set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
++    if(CMAKE_HOST_WIN32)
++        set(VCPKG_TARGET_TRIPLET x64-windows-static CACHE STRING "")
++    else()
++        set(VCPKG_TARGET_TRIPLET x64-linux CACHE STRING "")
++    endif()
++    if(DEFINED ENV{VCPKG_ROOT})
++        set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
++    else()
++        set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
++    endif()
+ endif()
+ project(xg2pc C CXX)
+ 
+@@ -37,7 +54,7 @@ if(MSVC)
+     file(TO_NATIVE_PATH "${XG2_ROOT_DIR}" XG2_ROOT_NATIVE)
+     add_compile_options("/d1trimfile:${XG2_ROOT_NATIVE}")
+ else()
+-    add_compile_options("-ffile-prefix-map=${XG2_ROOT_DIR}/=")
++    add_compile_options("-ffile-prefix-map=${XG2_ROOT_DIR}/=" "-ffp-contract=off")
+ endif()
+ if(NOT MSVC AND NOT WIN32)
+     # Linux: clang 19 or newer. The 4-byte stored pointers are Microsoft's __ptr32, which GCC doesn't have and clang
+@@ -65,15 +82,22 @@ if(NOT MSVC AND NOT WIN32)
+     target_compile_options(xg2ptr32 PRIVATE -fno-rtti -fno-exceptions)
+     target_compile_definitions(xg2ptr32 PRIVATE __STDC_CONSTANT_MACROS __STDC_FORMAT_MACROS __STDC_LIMIT_MACROS)
+     # at a fixed path: the objects that use it depend on the file (OBJECT_DEPENDS takes no generator expressions)
+-    set(XG2_CLANG_PLUGIN_FILE "${CMAKE_BINARY_DIR}/clang/xg2ptr32.so")
+-    set_target_properties(xg2ptr32 PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME xg2ptr32
+-                          LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/clang")
++    if(APPLE)
++        target_link_options(xg2ptr32 PRIVATE -undefined dynamic_lookup)
++        set(XG2_CLANG_PLUGIN_FILE "${CMAKE_BINARY_DIR}/clang/xg2ptr32.dylib")
++        set_target_properties(xg2ptr32 PROPERTIES PREFIX "" SUFFIX ".dylib" OUTPUT_NAME xg2ptr32
++                              LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/clang")
++    else()
++        set(XG2_CLANG_PLUGIN_FILE "${CMAKE_BINARY_DIR}/clang/xg2ptr32.so")
++        set_target_properties(xg2ptr32 PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME xg2ptr32
++                              LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/clang")
++        # libultraship links ${OPENGL_opengl_LIBRARY}, which CMake finds as libOpenGL.so.0: a library Ubuntu and Debian
++        # keep in a package of its own (libopengl0) that many desktops don't have, so the game would not start there.
++        # libGL.so.1 has the same functions and comes with every graphics driver: link that one
++        find_library(XG2_LIBGL NAMES GL REQUIRED)
++        set(OPENGL_opengl_LIBRARY "${XG2_LIBGL}" CACHE FILEPATH "" FORCE)
++    endif()
+     set(XG2_CLANG_PLUGIN "-fpass-plugin=${XG2_CLANG_PLUGIN_FILE}")
+-    # libultraship links ${OPENGL_opengl_LIBRARY}, which CMake finds as libOpenGL.so.0: a library Ubuntu and Debian
+-    # keep in a package of its own (libopengl0) that many desktops don't have, so the game would not start there.
+-    # libGL.so.1 has the same functions and comes with every graphics driver: link that one
+-    find_library(XG2_LIBGL NAMES GL REQUIRED)
+-    set(OPENGL_opengl_LIBRARY "${XG2_LIBGL}" CACHE FILEPATH "" FORCE)
+ endif()
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -155,10 +179,12 @@ else()
+     target_include_directories(xg2game PRIVATE "${XG2_ROOT}/include")
+ endif()
+ 
+-# gen_data.py: storage for the N64 globals (laid out like the N64 image; MASM, and GNU syntax for Linux) and the
++# gen_data.py: storage for the N64 globals (laid out like the N64 image; MASM, and GNU syntax for Linux/macOS) and the
+ # recipe that fills it from the player's ROM at start-up (src/romdata.cpp); no game data is built in.
+-# gen_stubs.py: library stubs. The Windows-only parts (crash report, launcher, profiler) are posix.cpp on Linux
+-set(XG2_SOURCES src/main.cpp src/lowmem.cpp src/romdata.cpp src/ultra.cpp src/assets.cpp src/gfxconv.cpp src/gamecode.c
++# gen_stubs.py: library stubs. The Windows-only parts (crash report, launcher, profiler) are posix.cpp on Linux/macOS.
++# NOTE (Apple ld-prime): src/lowmem.cpp is listed FIRST so its constructor(101) sets g_xg2_ptr_base before any
++# @xg2_ptr32_global_init constructor in later translation units or xg2game runs.
++set(XG2_SOURCES src/lowmem.cpp src/main.cpp src/romdata.cpp src/ultra.cpp src/assets.cpp src/gfxconv.cpp src/gamecode.c
+     src/input.cpp src/menu.cpp src/ui/portui.cpp "${XG2_UI_FONT_C}" src/rompicker.cpp src/interp.cpp src/shaderprep.cpp
+     src/testmode.cpp src/flarez.cpp src/audio_alsyn.c src/audio_alfilters.c src/audio_alseq.c src/audio_rsp.c
+     src/audio_glue.c src/pcmusic.cpp src/pcsfx.cpp third_party/stb/stb_vorbis.c gen/data_recipe.c gen/stubs_lib.c)
+@@ -175,7 +201,16 @@ else()
+     enable_language(ASM)
+     list(APPEND XG2_SOURCES src/posix.cpp gen/data64.S src/stack64.S)
+ endif()
++if(APPLE)
++    list(APPEND XG2_SOURCES src/apple_bridge.cpp)
++endif()
+ add_executable(xg2 ${XG2_SOURCES})
++if(APPLE)
++    target_include_directories(xg2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
++    if(EXISTS "${XG2_ROOT}/../../include/xg2_apple_bridge.h")
++        target_include_directories(xg2 PRIVATE "${XG2_ROOT}/../../include")
++    endif()
++endif()
+ target_link_libraries(xg2 PRIVATE libultraship)
+ if(WIN32)
+     target_link_libraries(xg2 PRIVATE xg2game)
+@@ -197,6 +232,30 @@ if(WIN32)
+     # which held the builder's Windows user name (issue #4). (Not the usual %_PDB%: the Visual Studio generator
+     # passes its % signs on doubled, and the exe then named "%%%xg2.pdb%%%", which no debugger finds.)
+     target_link_options(xg2 PRIVATE "/PDBALTPATH:xg2.pdb")
++elseif(APPLE)
++    target_link_libraries(xg2 PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,xg2game>" ${CMAKE_DL_LIBS})
++    target_compile_options(xg2 PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-fms-extensions -fwrapv -fno-strict-aliasing
++        -ffp-contract=off -Wno-microsoft -Wno-ignored-attributes ${XG2_CLANG_PLUGIN}>)
++    set_source_files_properties(${XG2_SOURCES} PROPERTIES OBJECT_DEPENDS "${XG2_CLANG_PLUGIN_FILE}")
++    execute_process(COMMAND xcrun --sdk macosx --show-sdk-version
++                    OUTPUT_VARIABLE XG2_MACOS_SDK_VERSION
++                    OUTPUT_STRIP_TRAILING_WHITESPACE)
++    if(NOT XG2_MACOS_SDK_VERSION)
++        set(XG2_MACOS_SDK_VERSION "${CMAKE_OSX_DEPLOYMENT_TARGET}")
++    endif()
++    target_link_options(xg2 PRIVATE
++        "-Wl,-platform_version,macos,${CMAKE_OSX_DEPLOYMENT_TARGET},${XG2_MACOS_SDK_VERSION}"
++        "-Wl,-alias_list,${CMAKE_CURRENT_SOURCE_DIR}/gen/data_alias.macho"
++        "-Wl,-map,$<TARGET_FILE_DIR:xg2>/xg2.map"
++        "SHELL:-framework Metal" "SHELL:-framework QuartzCore" "SHELL:-framework Cocoa"
++        "SHELL:-framework GameController" "SHELL:-framework CoreHaptics"
++        "SHELL:-framework AudioToolbox" "SHELL:-framework IOKit")
++    find_program(XG2_DSYMUTIL dsymutil)
++    if(XG2_DSYMUTIL)
++        add_custom_command(TARGET xg2 POST_BUILD
++            COMMAND "${XG2_DSYMUTIL}" "$<TARGET_FILE:xg2>" -o "$<TARGET_FILE:xg2>.dSYM"
++            VERBATIM)
++    endif()
+ else()
+     target_link_libraries(xg2 PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,xg2game>" ${CMAKE_DL_LIBS})
+     # the port's own code shares the game's structures (P32: __ptr32, -fms-extensions). It was written for MSVC,
+diff --git a/port/gen_data.py b/port/gen_data.py
+index 061a909..319f6aa 100644
+--- a/port/gen_data.py
++++ b/port/gen_data.py
+@@ -389,16 +389,26 @@ KIND_PTR, KIND_RAW = 9, 0
+ 
+ 
+ def gas_lines(asm):
+-    """data64.asm's MASM lines in GNU assembler syntax (port/gen/data64.S, the Linux build)."""
+-    out = []
++    """data64.asm's MASM lines in GNU / Clang assembler syntax (port/gen/data64.S, Linux and macOS)."""
++    out = [
++        "#ifdef __APPLE__",
++        "#define XG2_SYM(x) _##x",
++        "#define XG2_SEC_xg2data .section __DATA,__xg2_data,zerofill",
++        "#define XG2_SEC_xg2bss  .section __DATA,__xg2_bss,zerofill",
++        "#else",
++        "#define XG2_SYM(x) x",
++        '#define XG2_SEC_xg2data .section .xg2data, "aw", @nobits',
++        '#define XG2_SEC_xg2bss  .section .xg2bss, "aw", @nobits',
++        "#endif",
++    ]
+     for line in asm:
+         s = line.strip()
+         m = re.match(r"(\w+) SEGMENT ALIGN\(4096\) PUBLIC '(\w+)'$", s)
+         if m:
+-            out.append('    .section .%s, "aw", @nobits' % m.group(1).lower())
++            out.append("    XG2_SEC_%s" % m.group(1).lower())
+             continue
+         if s == "ALIGN 4096":
+-            out.append("    .balign 4096")
++            out.append("    .p2align 12")
+             continue
+         m = re.match(r"DB (\d+) DUP \((?:0|\?)\)$", s)
+         if m:
+@@ -406,19 +416,22 @@ def gas_lines(asm):
+             continue
+         m = re.match(r"PUBLIC (\w+)$", s)
+         if m:
+-            out.append("    .globl %s" % m.group(1))
++            out.append("    .globl XG2_SYM(%s)" % m.group(1))
+             continue
+         m = re.match(r"(\w+) LABEL BYTE$", s)
+         if m:
+-            out.append("%s:" % m.group(1))
++            out.append("XG2_SYM(%s):" % m.group(1))
+             continue
+         if re.match(r"\w+ ENDS$", s):
+             continue
+         m = re.match(r"(\w+) EQU 0([0-9A-F]+)h$", s)
+         if m:
+-            out.append("    .set %s, 0x%s" % (m.group(1), m.group(2)))
++            out.append("    .set XG2_SYM(%s), 0x%s" % (m.group(1), m.group(2)))
+             continue
+         raise ValueError("data64.asm line with no GNU form: " + s)
++    out.append("#ifndef __APPLE__")
++    out.append('    .section .note.GNU-stack, "", @progbits')
++    out.append("#endif")
+     return out
+ 
+ 
+@@ -599,19 +612,24 @@ def main():
+     # as /alternatename does on Windows)
+     with open("port/gen/data64.S", "w", newline="\n") as o:
+         o.write("# generated by port/gen_data.py: storage for the N64 globals (zeroed; filled from the ROM at "
+-                "start-up); data64.asm in GNU syntax\n" + "\n".join(gas_lines(asm)) + "\n"
+-                '    .section .note.GNU-stack, "", @progbits\n')
++                "start-up); data64.asm in GNU / Mach-O syntax\n" + "\n".join(gas_lines(asm)) + "\n")
+     with open("port/gen/data_alias.ld", "w", newline="\n") as o:
+         o.write("/* generated by port/gen_data.py: game names for function addresses (the Linux build's linker) */\n")
+         for a in aliases:
+             for n in sorted(names[a]):
+                 o.write("PROVIDE(%s = %s);\n" % (n, fstart[a]))
++    with open("port/gen/data_alias.macho", "w", newline="\n") as o:
++        o.write("# generated by port/gen_data.py: game names for function addresses (Mach-O ld -Wl,-alias_list,...)\n")
++        for a in aliases:
++            if fstart[a][5:] in have_f:
++                for n in sorted(names[a]):
++                    o.write("_%s _%s\n" % (fstart[a], n))
+     funcs = sorted((a, n) for a, n in fstart.items() if n[5:] in have_f)
+     with open("port/gen/data_recipe.c", "w", newline="\n") as o:
+         o.write("/* generated by port/gen_data.py: how to fill the N64 globals from the player's ROM "
+                 "(port/src/romdata.cpp) */\n")
+         o.write('#include "../src/romdata.h"\n')
+-        o.write("#ifdef _WIN32  /* (Linux: port/gen/data_alias.ld) */\n")
++        o.write("#ifdef _WIN32  /* (Linux: port/gen/data_alias.ld; macOS: port/gen/data_alias.macho) */\n")
+         for a in aliases:
+             for n in sorted(names[a]):
+                 o.write('#pragma comment(linker, "/alternatename:%s=%s")\n' % (n, fstart[a]))
+diff --git a/port/include/pc_compat.h b/port/include/pc_compat.h
+index 5e917b1..b251922 100644
+--- a/port/include/pc_compat.h
++++ b/port/include/pc_compat.h
+@@ -19,6 +19,8 @@
+    inside game code (port/src/ultra.cpp TryPreempt) */
+ #ifdef _WIN32
+ #pragma code_seg(".text$xg2")
++#elif defined(__APPLE__)
++#pragma clang section text = "__TEXT,__xg2_text,regular,pure_instructions"
+ #else
+ #pragma clang section text = "xg2_text"
+ #endif
+diff --git a/port/src/assets.cpp b/port/src/assets.cpp
+index 1a60a67..1a4a0ad 100644
+--- a/port/src/assets.cpp
++++ b/port/src/assets.cpp
+@@ -8,6 +8,7 @@
+ //   every field it visits.
+ // Texture and sample bytes stay as they are: the renderer and the audio code read them byte by byte.
+ #include "romdata.h"
++#include "p32.h"
+ 
+ #include <algorithm>
+ #ifdef _WIN32
+@@ -224,7 +225,8 @@ void* Rel(u8* base, void* field) {  // big-endian offset stored in a pointer fie
+     u32 off;
+     std::memcpy(&off, field, 4);
+     void* p = off ? base + off : nullptr;
+-    std::memcpy(field, &p, 4);
++    u32 enc = xg2_p32_encode(p);
++    std::memcpy(field, &enc, 4);
+     return p;
+ }
+ 
+@@ -560,7 +562,7 @@ void xg2_convert_track_blk(u8* blk, u32 size, u32 mdoff) {
+ // the pool gives out bytes from addr (func_8004D434, func_8004D4A8, func_8004D808): what was there is gone
+ void xg2_heap_alloc(u32 addr, u32 bytes) {
+     if (!addr) return;
+-    const u8* p = (const u8*)(uintptr_t)addr;
++    const u8* p = (const u8*)xg2_p32_decode(addr);
+     xg2_area_reused(p);  // (romdata.cpp: an unloaded overlay's area is heap)
+     if (sTrackBlocks.empty()) return;
+     DropTyped(p, p + bytes);
+@@ -1249,10 +1251,26 @@ void xg2_assets_init(void) {
+ 
+ void xg2_pcsfx_bank(u8* file);  // port/src/pcsfx.cpp: the PC version's sound effects (an option)
+ 
++static inline void* xg2_p32_abi_ptr(const void* p) {
++#ifdef __aarch64__
++    uintptr_t u = (uintptr_t)p;
++#ifdef __clang__
++    __asm__("" : "+r"(u));
++#endif
++    const u32 hi = (u32)(u >> 32);
++    if (hi == 0u || hi == 0xFFFFFFFFu) {
++        const u32 w = (u32)u;
++        return w ? xg2_p32_decode(w) : nullptr;
++    }
++#endif
++    return (void*)p;
++}
++
+ // alBnkfNew (libultra): turn the bank file's offsets into pointers; on PC also convert each field to PC
+ // byte order. table = ROM address of the matching sample (.tbl) file.
+-void func_8007D8CC(u8* P32 file, u32 table) {
+-    if (!Once(file)) return;
++void func_8007D8CC(u8* file_in, u32 table) {
++    u8* file = (u8*)xg2_p32_abi_ptr(file_in);
++    if (!file || !Once(file)) return;
+     Swap16(file + 0);  // revision
+     Swap16(file + 2);  // bankCount
+     s16 rev, n;
+diff --git a/port/src/audio_al.h b/port/src/audio_al.h
+index 87a6d29..e996a0d 100644
+--- a/port/src/audio_al.h
++++ b/port/src/audio_al.h
+@@ -91,7 +91,39 @@ enum {
+ #define A_MAIN 0x00
+ #define A_MIX 0x10
+ 
+-#define AL_ADDR(p) ((u32)(uintptr_t)(p)) /* RDRAM addresses in commands are host addresses (below 4 GB: PORT_64BIT.md) */
++/* RDRAM addresses in RSP audio commands are 32-bit encoded host addresses (PORT_64BIT.md).
++ * Command builders receive both 64-bit host pointers (e.g. f->state, book) and already-encoded 32-bit RDRAM words
++ * returned by the game's s32 DMA callback (possibly sign-extended to uintptr_t via `dramLoc - dramAlign`).
++ * On AArch64, valid 64-bit host pointers always have upper 32 bits != 0 and != 0xFFFFFFFF (__PAGEZERO is 4 GiB),
++ * whereas zero- or sign-extended 32-bit words have upper 32 bits 0 or 0xFFFFFFFF. */
++static inline u32 xg2_p32_al_addr(uintptr_t v) {
++#ifdef __aarch64__
++#ifdef __clang__
++    __asm__("" : "+r"(v));
++#endif
++    u32 hi = (u32)(v >> 32);
++    if (hi == 0u || hi == 0xFFFFFFFFu) return (u32)v;
++    return xg2_p32_encode((const void *)v);
++#else
++    return (u32)v;
++#endif
++}
++static inline void *xg2_p32_abi_ptr(const void *p) {
++#ifdef __aarch64__
++    uintptr_t u = (uintptr_t)p;
++#ifdef __clang__
++    __asm__("" : "+r"(u));
++#endif
++    u32 hi = (u32)(u >> 32);
++    if (hi == 0u || hi == 0xFFFFFFFFu) {
++        u32 w = (u32)u;
++        return w ? xg2_p32_decode(w) : (void *)0;
++    }
++#endif
++    return (void *)p;
++}
++#define XG2_ABI_PTR(T, p) ((T)xg2_p32_abi_ptr((const void *)(p)))
++#define AL_ADDR(p) xg2_p32_al_addr((uintptr_t)(p))
+ 
+ static inline Acmd* aCmd(Acmd* c, u32 w0, u32 w1) { c->w0 = w0; c->w1 = w1; return c + 1; }
+ #define aADPCMdec(c, f, s) aCmd(c, (A_ADPCM << 24) | (((f) & 0xFF) << 16), AL_ADDR(s))
+diff --git a/port/src/audio_glue.c b/port/src/audio_glue.c
+index 79d9c1b..37ad768 100644
+--- a/port/src/audio_glue.c
++++ b/port/src/audio_glue.c
+@@ -29,31 +29,37 @@ void xg2_pcm_play(void);
+ void xg2_pcm_stop(void);
+ void xg2_pcm_vol(short vol);
+ 
+-void func_8007DA18(ALLink * P32 e) { alUnlink(e); }
+-void func_8007DA48(ALLink * P32 e, ALLink * P32 after) { alLink(e, after); }
+-void func_8007DAA4(ALGlobals * P32 g, ALSynConfig * P32 c) { alInit(g, c); }
+-void func_8007E074(ALCSeq * P32 seq, u8 * P32 data) { alCSeqNew(seq, data); }
+-void func_8007FBD8(ALCSPlayer * P32 p, ALSeqpConfig * P32 c) { alCSPNew(p, c); }
+-void func_8007E9D8(ALCSPlayer * P32 p, ALBank * P32 b) { alCSPSetBank(p, b); }
+-void func_8007EA18(ALCSPlayer * P32 p, u8 ch, u8 pri) { alCSPSetChlPriority(p, ch, pri); }
+-void func_8007EA68(ALCSPlayer * P32 p, ALCSeq * P32 s) { alCSPSetSeq(p, s); }
+-void func_8007E5E8(ALCSPlayer * P32 p) { alCSPPlay(p); xg2_pcm_play(); }
+-s32 func_8007E5D8(ALCSPlayer * P32 p) { return alCSPGetState(p); }
++/* Game C translation units call libaudio entry points with native 64-bit pointer prototypes in some files and s32/u32
++   encoded pointer prototypes in others (e.g. 8005D178.c, 8005C9B4.c, 8005C688.c). Receive 64-bit registers without
++   top-level P32 truncation and canonicalize through XG2_ABI_PTR. */
++void func_8007DA18(ALLink *e) { alUnlink(XG2_ABI_PTR(ALLink *, e)); }
++void func_8007DA48(ALLink *e, ALLink *after) { alLink(XG2_ABI_PTR(ALLink *, e), XG2_ABI_PTR(ALLink *, after)); }
++void func_8007DAA4(ALGlobals *g, ALSynConfig *c) { alInit(XG2_ABI_PTR(ALGlobals *, g), XG2_ABI_PTR(ALSynConfig *, c)); }
++void func_8007E074(ALCSeq *seq, u8 *data) { alCSeqNew(XG2_ABI_PTR(ALCSeq *, seq), XG2_ABI_PTR(u8 *, data)); }
++void func_8007FBD8(ALCSPlayer *p, ALSeqpConfig *c) { alCSPNew(XG2_ABI_PTR(ALCSPlayer *, p), XG2_ABI_PTR(ALSeqpConfig *, c)); }
++void func_8007E9D8(ALCSPlayer *p, ALBank *b) { alCSPSetBank(XG2_ABI_PTR(ALCSPlayer *, p), XG2_ABI_PTR(ALBank *, b)); }
++void func_8007EA18(ALCSPlayer *p, u8 ch, u8 pri) { alCSPSetChlPriority(XG2_ABI_PTR(ALCSPlayer *, p), ch, pri); }
++void func_8007EA68(ALCSPlayer *p, ALCSeq *s) { alCSPSetSeq(XG2_ABI_PTR(ALCSPlayer *, p), XG2_ABI_PTR(ALCSeq *, s)); }
++void func_8007E5E8(ALCSPlayer *p) { alCSPPlay(XG2_ABI_PTR(ALCSPlayer *, p)); xg2_pcm_play(); }
++s32 func_8007E5D8(ALCSPlayer *p) { return alCSPGetState(XG2_ABI_PTR(ALCSPlayer *, p)); }
+ /* (s32, not s16: some of the game's files declare it so; cut here, as the N64 function did: tools/argwidth.py) */
+-void func_8007EAA8(ALCSPlayer * P32 p, s32 vol32) { s16 vol = (s16)vol32; alCSPSetVol(p, vol); xg2_pcm_vol(vol); }
+-void func_8007EAE8(ALCSPlayer * P32 p) { alCSPStop(p); xg2_pcm_stop(); }
+-void func_800822DC(ALSndPlayer * P32 p, ALSndpConfig * P32 c) { alSndpNew(p, c); }
+-s32 func_80082418(ALSndPlayer * P32 p, ALSound * P32 s) { return alSndpAllocate(p, s); }
+-void func_800824B8(ALSndPlayer * P32 p, s32 id) { alSndpDeallocate(p, id); }
+-void func_80082508(ALSndPlayer * P32 p, s32 id) { alSndpSetSound(p, id); }
+-void func_80082528(ALSndPlayer * P32 p) { alSndpPlay(p); }
+-void func_80082598(ALSndPlayer * P32 p) { alSndpStop(p); }
+-s32 func_800825E8(ALSndPlayer * P32 p) { return alSndpGetState(p); }
+-void func_80082608(ALSndPlayer * P32 p, f32 pitch) { alSndpSetPitch(p, pitch); }
+-void func_80082668(ALSndPlayer * P32 p, s32 id, u8 pri) { alSndpSetPriority(p, id, pri); }
+-void func_80082698(ALSndPlayer * P32 p, s16 vol) { alSndpSetVol(p, vol); }
+-void func_800826F8(ALSndPlayer * P32 p, u8 pan) { alSndpSetPan(p, pan); }
+-void func_80082758(ALSndPlayer * P32 p, u8 mix) { alSndpSetFXMix(p, mix); }
+-Acmd *P32 func_80082900(Acmd * P32 cmdList, s32 * P32 cmdLen, s16 * P32 outBuf, s32 outLen) {
+-    return (Acmd *P32)alAudioFrame(cmdList, cmdLen, outBuf, outLen);  /* (the end of the game's own list) */
++void func_8007EAA8(ALCSPlayer *p, s32 vol32) { s16 vol = (s16)vol32; alCSPSetVol(XG2_ABI_PTR(ALCSPlayer *, p), vol); xg2_pcm_vol(vol); }
++void func_8007EAE8(ALCSPlayer *p) { alCSPStop(XG2_ABI_PTR(ALCSPlayer *, p)); xg2_pcm_stop(); }
++void func_800822DC(ALSndPlayer *p, ALSndpConfig *c) { alSndpNew(XG2_ABI_PTR(ALSndPlayer *, p), XG2_ABI_PTR(ALSndpConfig *, c)); }
++s32 func_80082418(ALSndPlayer *p, ALSound *s) { return alSndpAllocate(XG2_ABI_PTR(ALSndPlayer *, p), XG2_ABI_PTR(ALSound *, s)); }
++void func_800824B8(ALSndPlayer *p, s32 id) { alSndpDeallocate(XG2_ABI_PTR(ALSndPlayer *, p), id); }
++void func_80082508(ALSndPlayer *p, s32 id) { alSndpSetSound(XG2_ABI_PTR(ALSndPlayer *, p), id); }
++void func_80082528(ALSndPlayer *p) { alSndpPlay(XG2_ABI_PTR(ALSndPlayer *, p)); }
++void func_80082598(ALSndPlayer *p) { alSndpStop(XG2_ABI_PTR(ALSndPlayer *, p)); }
++s32 func_800825E8(ALSndPlayer *p) { return alSndpGetState(XG2_ABI_PTR(ALSndPlayer *, p)); }
++void func_80082608(ALSndPlayer *p, f32 pitch) { alSndpSetPitch(XG2_ABI_PTR(ALSndPlayer *, p), pitch); }
++void func_80082668(ALSndPlayer *p, s32 id, u8 pri) { alSndpSetPriority(XG2_ABI_PTR(ALSndPlayer *, p), id, pri); }
++void func_80082698(ALSndPlayer *p, s16 vol) { alSndpSetVol(XG2_ABI_PTR(ALSndPlayer *, p), vol); }
++void func_800826F8(ALSndPlayer *p, u8 pan) { alSndpSetPan(XG2_ABI_PTR(ALSndPlayer *, p), pan); }
++void func_80082758(ALSndPlayer *p, u8 mix) { alSndpSetFXMix(XG2_ABI_PTR(ALSndPlayer *, p), mix); }
++/* 8005C688.c (the sole caller) declares `s32 func_80082900()` and stores the returned encoded Acmd* into s32 D_80180880 */
++u32 func_80082900(Acmd *cmdList, s32 *cmdLen, s16 *outBuf, s32 outLen) {
++    Acmd *end = alAudioFrame(XG2_ABI_PTR(Acmd *, cmdList), XG2_ABI_PTR(s32 *, cmdLen),
++                             XG2_ABI_PTR(s16 *, outBuf), outLen);
++    return xg2_p32_encode(end);
+ }
+diff --git a/port/src/audio_rsp.c b/port/src/audio_rsp.c
+index 06c424e..6f55163 100644
+--- a/port/src/audio_rsp.c
++++ b/port/src/audio_rsp.c
+@@ -3,6 +3,7 @@
+  * ROM holds (it is read a byte at a time); raw 16-bit samples are swapped on load (A_LOADBUFF_SWAP).
+  * Addresses in commands are host addresses (port/src/audio_al.h, AL_ADDR). */
+ #include "audio_al.h"
++#include "p32.h"
+ 
+ #include <math.h>
+ #include <stdio.h>
+@@ -28,7 +29,7 @@ static inline s16 *S16(u32 dmem) { return (s16 *)(sDmem + (dmem & (DMEM_SIZE - 1
+ static inline u8 *U8(u32 dmem) { return sDmem + (dmem & (DMEM_SIZE - 1)); }
+ static inline s16 clamp16(s32 v) { return (s16)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+ static inline u32 align(u32 v, u32 a) { return (v + a - 1) & ~(a - 1); }
+-static inline void *HOST(u32 w1) { return (void *)(uintptr_t)w1; }
++static inline void *HOST(u32 w1) { return xg2_p32_decode(w1); }
+ 
+ static void initLut(void) {
+     static int done = 0;
+diff --git a/port/src/gamecode.c b/port/src/gamecode.c
+index 67bb39d..2edd3a3 100644
+--- a/port/src/gamecode.c
++++ b/port/src/gamecode.c
+@@ -23,6 +23,15 @@ uintptr_t xg2_game_code_lo(void) {
+ uintptr_t xg2_game_code_hi(void) {
+     return (uintptr_t)&xg2_game_code_end;
+ }
++#elif defined(__APPLE__)
++extern char xg2_text_lo[] __asm("section$start$__TEXT$__xg2_text");
++extern char xg2_text_hi[] __asm("section$end$__TEXT$__xg2_text");
++uintptr_t xg2_game_code_lo(void) {
++    return (uintptr_t)xg2_text_lo;
++}
++uintptr_t xg2_game_code_hi(void) {
++    return (uintptr_t)xg2_text_hi;
++}
+ #else
+ extern char __start_xg2_text[], __stop_xg2_text[];
+ uintptr_t xg2_game_code_lo(void) {
+diff --git a/port/src/input.cpp b/port/src/input.cpp
+index 4be4b77..5559ba8 100644
+--- a/port/src/input.cpp
++++ b/port/src/input.cpp
+@@ -640,12 +640,22 @@ bool Xg2GamepadButtonIsMenu(int button) {
+ }
+ 
+ // test mode (port/src/testmode.cpp): recorded input in place of the controllers
++extern "C" int xg2_test_mode(void);
+ extern "C" int xg2_test_ports(int real);
+ extern "C" int xg2_test_rumble(int real);
+ extern "C" int xg2_test_replay(uint8_t* pads);
+ extern "C" void xg2_test_read_done(const uint8_t* pads);
+ extern "C" void xg2_test_scrub(void);
+ 
++// Apple platform bridge hooks (port/src/apple_bridge.cpp; weak defaults so non-Apple builds link unchanged)
++#ifndef _WIN32
++extern "C" __attribute__((weak)) int xg2_bridge_external_ports(void) { return 0; }
++extern "C" __attribute__((weak)) int xg2_bridge_apply_external_pad(int, uint16_t*, int*, int*) { return 0; }
++#else
++static inline int xg2_bridge_external_ports(void) { return 0; }
++static inline int xg2_bridge_apply_external_pad(int, uint16_t*, int*, int*) { return 0; }
++#endif
++
+ // for the title screen's Rumble Pak check (80070F18): rumble is on and a gamepad is connected
+ extern "C" int xg2_rumble_on(void) {
+     int n = 0;
+@@ -698,7 +708,9 @@ extern "C" int xg2_input_ports(void) {
+     // the players' inputs first: osContInit asks before the first read, and a recording keeps that first answer
+     // for the whole session (it said 1 port, so player 2 could not join)
+     if (sDeck) AssignDevices();
+-    return xg2_test_ports(forced ? forced : sPlayers);
++    const int extPorts = xg2_test_mode() ? 0 : xg2_bridge_external_ports();
++    const int activePlayers = (std::max)(sPlayers, extPorts);
++    return xg2_test_ports(forced ? forced : activePlayers);
+ }
+ 
+ // fill 4 N64 pads (6 bytes each)
+@@ -722,10 +734,14 @@ extern "C" void xg2_input_read(uint8_t* pads) {
+         static const bool mirror = std::getenv("XG2_MIRROR") != nullptr;
+         const OSContPad& src = lus[sLusPort[mirror ? 0 : i]];
+         int stickX = src.stick_x;
++        int stickY = src.stick_y;
+         uint16_t button = (uint16_t)src.button | ScriptedButtons(i, &stickX);
++        if (!xg2_test_mode()) {
++            xg2_bridge_apply_external_pad(i, &button, &stickX, &stickY);
++        }
+         std::memcpy(pads + i * 6, &button, 2);
+         pads[i * 6 + 2] = (uint8_t)(int8_t)stickX;
+-        pads[i * 6 + 3] = (uint8_t)src.stick_y;
++        pads[i * 6 + 3] = (uint8_t)(int8_t)stickY;
+     }
+     xg2_test_read_done(pads);
+ }
+diff --git a/port/src/lowmem.cpp b/port/src/lowmem.cpp
+index 980036f..5959a76 100644
+--- a/port/src/lowmem.cpp
++++ b/port/src/lowmem.cpp
+@@ -14,6 +14,19 @@
+ // another free one below 4 GB: the game still runs right, only replay tests may then differ (the log says so).
+ #ifdef _WIN32
+ #include <windows.h>
++#elif defined(__APPLE__)
++#include <TargetConditionals.h>
++#include <dlfcn.h>
++#include <mach-o/dyld.h>
++#include <mach-o/ldsyms.h>
++#include <mach-o/loader.h>
++#include <mach/mach.h>
++#if TARGET_OS_OSX
++#include <mach/mach_vm.h>
++#else
++#include <mach/vm_map.h>
++#endif
++#include <sys/mman.h>
+ #else
+ #include <sys/mman.h>
+ #include <fstream>
+@@ -25,6 +38,38 @@
+ #include <cstdlib>
+ #include <cstring>
+ 
++#include "p32.h"
++
++extern "C" uintptr_t g_xg2_ptr_base = 0;
++
++// Idempotent pointer-base initializer called by both ReserveAll() (priority 101) and Wave 1A's
++// @xg2_ptr32_global_init constructors (priority 200), making initialization immune to Mach-O object link order.
++extern "C" void xg2_init_ptr_base(void) {
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (g_xg2_ptr_base != 0) return;
++    // In a main executable dladdr(&xg2_init_ptr_base) yields &_mh_execute_header, while also linking cleanly if built
++    // into a framework or dylib; fall back to dyld's MH_EXECUTE header scan if dladdr ever fails.
++    uintptr_t imgBase = 0;
++    Dl_info info = {};
++    if (dladdr((const void*)&xg2_init_ptr_base, &info) && info.dli_fbase) {
++        imgBase = (uintptr_t)info.dli_fbase;
++    } else {
++        for (uint32_t i = 0, c = _dyld_image_count(); i < c; i++) {
++            const auto* h = _dyld_get_image_header(i);
++            if (h && h->filetype == MH_EXECUTE) {
++                imgBase = (uintptr_t)h;
++                break;
++            }
++        }
++    }
++    if (imgBase == 0) {
++        std::fprintf(stderr, "[xg2] fatal: failed to resolve Mach-O image base for g_xg2_ptr_base\n");
++        std::abort();
++    }
++    g_xg2_ptr_base = imgBase - (uintptr_t)0x90000000ULL;
++#endif
++}
++
+ #ifdef _WIN32
+ #pragma warning(disable : 4073)  // "initializers put in library initialization area": that is the point
+ #pragma init_seg(lib)
+@@ -49,6 +94,20 @@ Region sRegions[] = {
+ void* ReserveAt(uintptr_t at, size_t size) {
+ #ifdef _WIN32
+     return VirtualAlloc((void*)at, size, MEM_RESERVE, PAGE_NOACCESS);
++#elif defined(__APPLE__)
++    // VM_FLAGS_FIXED without VM_FLAGS_OVERWRITE fails safely with KERN_NO_SPACE if occupied (like MAP_FIXED_NOREPLACE),
++    // and max_protection = VM_PROT_ALL permits mprotect(..., PROT_READ | PROT_WRITE) when committing pages later.
++#if TARGET_OS_OSX
++    mach_vm_address_t addr = (mach_vm_address_t)at;
++    kern_return_t kr = mach_vm_map(mach_task_self(), &addr, (mach_vm_size_t)size, 0, VM_FLAGS_FIXED,
++                                   MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_NONE);
++#else
++    vm_address_t addr = (vm_address_t)at;
++    kern_return_t kr = vm_map(mach_task_self(), &addr, (vm_size_t)size, 0, VM_FLAGS_FIXED,
++                              MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_NONE);
++#endif
++    if (kr != KERN_SUCCESS || (uintptr_t)addr != at) return nullptr;
++    return (void*)(uintptr_t)addr;
+ #else
+     void* p = mmap((void*)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+     if (p == MAP_FAILED) return nullptr;
+@@ -60,11 +119,20 @@ void* ReserveAt(uintptr_t at, size_t size) {
+ #endif
+ }
+ 
+-void* ReserveBelow4G(size_t size) {  // the lowest free range of that size above 256 MB, below 4 GB
++void* ReserveBelow4G(size_t size) {  // a free range in our 32-bit addressable window
++#ifdef __aarch64__
++    const uintptr_t lo = g_xg2_ptr_base + (uintptr_t)0x94000000ULL;
++    const uintptr_t hi = g_xg2_ptr_base + (uintptr_t)0xFFE00000ULL;
++    for (uintptr_t a = lo; a + size <= hi && a + size > a; a += 0x1000000ULL) {
++        if (void* p = ReserveAt(a, size)) return p;
++    }
++    return nullptr;
++#else
+     for (uintptr_t a = 0x10000000u; a + size <= 0x100000000ull; a += 0x1000000u) {
+         if (void* p = ReserveAt(a, size)) return p;
+     }
+     return nullptr;
++#endif
+ }
+ 
+ // what start-up found (logging starts later: crash.cpp's system report prints it)
+@@ -78,24 +146,53 @@ void Note(const char* fmt, ...) {
+     va_end(ap);
+ }
+ 
+-// what holds the range at r.at, for the note
++// what holds the range at target, for the note
+ #ifdef _WIN32
+-void Blocker(const Region& r, char* out, size_t n) {
++void Blocker(uintptr_t target, size_t, char* out, size_t n) {
+     MEMORY_BASIC_INFORMATION mi = {};
+-    VirtualQuery((void*)r.at, &mi, sizeof mi);
+-    if (mi.State == MEM_FREE) VirtualQuery((const char*)r.at + mi.RegionSize, &mi, sizeof mi);  // the blocker
++    VirtualQuery((void*)target, &mi, sizeof mi);
++    if (mi.State == MEM_FREE) VirtualQuery((const char*)target + mi.RegionSize, &mi, sizeof mi);  // the blocker
+     char owner[MAX_PATH] = "?";
+     if (mi.Type == MEM_IMAGE) GetModuleFileNameA((HMODULE)mi.AllocationBase, owner, sizeof owner);
+     std::snprintf(out, n, "base %p, %s, %s", mi.AllocationBase,
+                   mi.Type == MEM_IMAGE ? "a module" : mi.Type == MEM_MAPPED ? "a mapping" : "memory", owner);
+ }
++#elif defined(__APPLE__)
++void Blocker(uintptr_t target, size_t size, char* out, size_t n) {
++    if (target < 0x100000000ULL) {
++        std::snprintf(out, n, "0x0-0x100000000 prot=0/0 __PAGEZERO");
++        return;
++    }
++    std::snprintf(out, n, "?");
++    vm_region_basic_info_data_64_t binfo = {};
++    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++    mach_port_t obj = MACH_PORT_NULL;
++#if TARGET_OS_OSX
++    mach_vm_address_t raddr = (mach_vm_address_t)target;
++    mach_vm_size_t rsize = 0;
++    kern_return_t kr = mach_vm_region(mach_task_self(), &raddr, &rsize, VM_REGION_BASIC_INFO_64,
++                                      (vm_region_info_t)&binfo, &count, &obj);
+ #else
+-void Blocker(const Region& r, char* out, size_t n) {
++    vm_address_t raddr = (vm_address_t)target;
++    vm_size_t rsize = 0;
++    kern_return_t kr = vm_region_64(mach_task_self(), &raddr, &rsize, VM_REGION_BASIC_INFO_64,
++                                    (vm_region_info_t)&binfo, &count, &obj);
++#endif
++    if (kr == KERN_SUCCESS && (uintptr_t)raddr < target + size && (uintptr_t)raddr + (size_t)rsize > target) {
++        Dl_info dli = {};
++        const char* owner =
++            (dladdr((const void*)(uintptr_t)raddr, &dli) && dli.dli_fname) ? dli.dli_fname : "vm_region";
++        std::snprintf(out, n, "0x%llx-0x%llx prot=%x/%x %s", (unsigned long long)raddr,
++                      (unsigned long long)(raddr + rsize), binfo.protection, binfo.max_protection, owner);
++    }
++}
++#else
++void Blocker(uintptr_t target, size_t size, char* out, size_t n) {
+     std::snprintf(out, n, "?");  // the first mapping inside the range (/proc/self/maps: "lo-hi perms offset dev inode path")
+     std::ifstream maps("/proc/self/maps");
+     for (std::string line; std::getline(maps, line);) {
+         unsigned long long lo = 0, hi = 0;
+-        if (std::sscanf(line.c_str(), "%llx-%llx", &lo, &hi) == 2 && lo < r.at + r.size && hi > r.at) {
++        if (std::sscanf(line.c_str(), "%llx-%llx", &lo, &hi) == 2 && lo < target + size && hi > target) {
+             std::snprintf(out, n, "%s", line.c_str());
+             break;
+         }
+@@ -105,16 +202,26 @@ void Blocker(const Region& r, char* out, size_t n) {
+ 
+ // all at start-up, before any thread: afterwards the table is only read
+ void ReserveAll() {
+-    for (Region& r : sRegions) r.got = ReserveAt(r.at, r.size);
++    static bool sDone = false;
++    if (sDone) return;
++    sDone = true;
++    xg2_init_ptr_base();
++    for (Region& r : sRegions) r.got = ReserveAt(g_xg2_ptr_base + r.at, r.size);
+     for (Region& r : sRegions) {
+         if (r.got) continue;
++        const uintptr_t planned = g_xg2_ptr_base + r.at;
+         char blocker[400];
+-        Blocker(r, blocker, sizeof blocker);
++        Blocker(planned, r.size, blocker, sizeof blocker);
+         if (r.needed) r.got = ReserveBelow4G(r.size);
+-        Note("[xg2] %s: %p was taken (%s), %s %p; replay tests may differ\n", r.what, (void*)r.at, blocker,
++        // On Darwin arm64, planned 0x80000000 (imgBase - 256 MB) normally falls inside __PAGEZERO (already PROT_NONE),
++        // so it already acts as a hardware guard range without needing an explicit mapping.
++#if defined(__APPLE__) && defined(__aarch64__)
++        if (!r.needed && planned + r.size <= 0x100000000ULL && std::strstr(blocker, "__PAGEZERO") != nullptr) continue;
++#endif
++        Note("[xg2] %s: %p was taken (%s), %s %p; replay tests may differ\n", r.what, (void*)planned, blocker,
+              r.needed ? "using" : "not held:", r.got);
+         if (r.needed && !r.got) {
+-            std::fprintf(stderr, "[xg2] no memory left below 4 GB for the %s\n", r.what);
++            std::fprintf(stderr, "[xg2] no memory left in 32-bit arena for the %s\n", r.what);
+             std::abort();
+         }
+     }
+@@ -144,3 +251,9 @@ extern "C" const char* xg2_low_note(void) {
+ extern "C" void* xg2_low_reserve(int which) {
+     return sRegions[which].got;
+ }
++
++// dynamic overflow stack reservation inside the 32-bit encodable arena when more than 16 game threads are live at once
++extern "C" void* xg2_low_alloc_stack(size_t size) {
++    xg2_init_ptr_base();
++    return ReserveBelow4G(size);
++}
+diff --git a/port/src/main.cpp b/port/src/main.cpp
+index 566e917..17e6c74 100644
+--- a/port/src/main.cpp
++++ b/port/src/main.cpp
+@@ -26,6 +26,7 @@
+ #include <SDL3/SDL_messagebox.h>
+ #include <SDL3/SDL_filesystem.h>
+ #include <SDL3/SDL_hints.h>
++#include <SDL3/SDL_video.h>
+ 
+ #include "version.h"
+ #include "romdata.h"
+@@ -44,6 +45,11 @@
+ #include <filesystem>
+ #include <memory>
+ #include <thread>
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#include <pwd.h>
++#include <unistd.h>
++#endif
+ 
+ extern "C" void xg2_unimplemented(const char* name, unsigned int addr) {
+     std::fprintf(stderr, "[xg2] unimplemented N64 library call: %s (0x%08X)\n", name, addr);
+@@ -55,6 +61,190 @@ extern "C" void xg2_install_crash_handler(void);
+ extern "C" void xg2_open_log(const char* logDir);
+ extern "C" void xg2_log_system_info(void);
+ 
++#ifdef __APPLE__
++namespace {
++// Returns the canonical `.app` bundle root directory (e.g. `/Applications/MachVeil.app`) when the running
++// Mach-O executable resides inside `<Bundle>.app/Contents/...`, or an empty path for standalone CLI binaries.
++std::filesystem::path MacAppBundleRoot() {
++    uint32_t exeSize = 0;
++    _NSGetExecutablePath(nullptr, &exeSize);
++    if (exeSize == 0) return {};
++    std::vector<char> exeBuf(exeSize + 1, '\0');
++    if (_NSGetExecutablePath(exeBuf.data(), &exeSize) != 0) return {};
++    std::error_code ec;
++    std::filesystem::path cur = std::filesystem::canonical(std::filesystem::u8path(exeBuf.data()), ec);
++    if (ec || cur.empty()) cur = std::filesystem::u8path(exeBuf.data());
++
++    // Walk ancestors from executable path looking for `<Bundle>.app/Contents`
++    std::filesystem::path prev;
++    for (auto p = cur.parent_path(); !p.empty() && p != p.parent_path(); prev = p, p = p.parent_path()) {
++        if (prev.filename() == "Contents") {
++            const std::string name = p.filename().string();
++            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".app") == 0) {
++                const auto canonBundle = std::filesystem::canonical(p, ec);
++                return (!ec && !canonBundle.empty()) ? canonBundle : p;
++            }
++        }
++    }
++    return {};
++}
++
++bool PathEqualsOrIsInside(const std::filesystem::path& candidate, const std::filesystem::path& root) {
++    if (root.empty()) return false;
++    std::string c = candidate.lexically_normal().string();
++    std::string r = root.lexically_normal().string();
++    while (c.size() > 1 && c.back() == '/') c.pop_back();
++    while (r.size() > 1 && r.back() == '/') r.pop_back();
++    return c == r || (c.size() > r.size() && c.compare(0, r.size(), r) == 0 && c[r.size()] == '/');
++}
++
++// Resolves ALL symbolic links along `rawPath` component-by-component (including dangling leaf symlinks, multi-hop
++// symlinks, and symlinks followed by `..` or non-existent subdirectories) without creating or touching anything,
++// and verifies that neither any intermediate target nor the final physical destination equals or enters `bundleRoot`.
++bool ResolvePhysicalPathOutsideBundle(
++    const std::filesystem::path& rawPath,
++    const std::filesystem::path& bundleRoot,
++    std::filesystem::path* outPhysical = nullptr
++) {
++    if (rawPath.empty() || bundleRoot.empty()) return false;
++    std::error_code ec;
++    std::filesystem::path curInput = std::filesystem::absolute(rawPath, ec);
++    if (ec || curInput.empty()) return false;
++
++    std::vector<std::filesystem::path> pending;
++    auto enqueueComponents = [&](const std::filesystem::path& p, std::vector<std::filesystem::path>& dst) {
++        std::vector<std::filesystem::path> parts;
++        for (const auto& part : p) {
++            if (part.empty() || part == "/" || part == ".") continue;
++            parts.push_back(part);
++        }
++        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
++            dst.push_back(*it);
++        }
++    };
++
++    std::filesystem::path resolved("/");
++    enqueueComponents(curInput, pending);
++
++    int symlinkHops = 0;
++    while (!pending.empty()) {
++        const std::filesystem::path comp = pending.back();
++        pending.pop_back();
++
++        if (comp == "." || comp.empty()) continue;
++        if (comp == "..") {
++            resolved = resolved.parent_path();
++            if (resolved.empty()) resolved = "/";
++            if (PathEqualsOrIsInside(resolved, bundleRoot)) return false;
++            continue;
++        }
++
++        const std::filesystem::path cand = resolved / comp;
++        ec.clear();
++        const auto st = std::filesystem::symlink_status(cand, ec);
++        if (st.type() == std::filesystem::file_type::symlink) {
++            if (++symlinkHops > 40) return false;  // ELOOP guard
++            const auto linkTarget = std::filesystem::read_symlink(cand, ec);
++            if (ec || linkTarget.empty()) return false;
++            if (linkTarget.is_absolute()) {
++                resolved = "/";
++                enqueueComponents(linkTarget, pending);
++            } else {
++                enqueueComponents(linkTarget, pending);
++            }
++            continue;
++        }
++        if (ec && st.type() != std::filesystem::file_type::not_found) {
++            return false;
++        }
++        if (st.type() != std::filesystem::file_type::not_found) {
++            const auto canonExisting = std::filesystem::canonical(cand, ec);
++            if (ec || canonExisting.empty()) return false;
++            resolved = canonExisting;
++        } else {
++            resolved = cand;
++        }
++        if (PathEqualsOrIsInside(resolved, bundleRoot)) return false;
++    }
++
++    if (PathEqualsOrIsInside(resolved, bundleRoot)) return false;
++    if (outPhysical) *outPhysical = resolved;
++    return true;
++}
++
++bool IsPathStrictlyOutsideBundle(const std::filesystem::path& rawPath, const std::filesystem::path& bundleRoot) {
++    return ResolvePhysicalPathOutsideBundle(rawPath, bundleRoot, nullptr);
++}
++
++bool EnsureVerifiedWritableDirOutsideBundle(
++    const std::filesystem::path& rawDir,
++    const std::filesystem::path& bundleRoot,
++    std::filesystem::path* outCanonDir = nullptr
++) {
++    std::filesystem::path target;
++    if (!ResolvePhysicalPathOutsideBundle(rawDir, bundleRoot, &target)) return false;
++    if (target.empty() || PathEqualsOrIsInside(target, bundleRoot)) return false;
++
++    std::error_code ec;
++    std::filesystem::create_directories(target, ec);
++    if (ec || !std::filesystem::is_directory(target, ec) || ec) return false;
++
++    const auto canonTarget = std::filesystem::canonical(target, ec);
++    if (ec || PathEqualsOrIsInside(canonTarget, bundleRoot)) return false;
++    if (access(canonTarget.c_str(), W_OK | X_OK) != 0) return false;
++    if (outCanonDir) *outCanonDir = canonTarget;
++    return true;
++}
++
++bool ActivateVerifiedExternalDataDir(
++    const std::filesystem::path& rawDir,
++    const std::filesystem::path& bundleRoot
++) {
++    std::filesystem::path canonTarget;
++    if (!EnsureVerifiedWritableDirOutsideBundle(rawDir, bundleRoot, &canonTarget)) return false;
++    std::error_code ec;
++    std::filesystem::current_path(canonTarget, ec);
++    if (ec) return false;
++    const auto activeCwd = std::filesystem::canonical(std::filesystem::current_path(ec), ec);
++    return !ec && !PathEqualsOrIsInside(activeCwd, bundleRoot) && access(activeCwd.c_str(), W_OK | X_OK) == 0;
++}
++
++bool ActivateMacBundleUserDataDir(const std::filesystem::path& bundleRoot) {
++    std::vector<std::filesystem::path> candidates;
++    const char* home = std::getenv("HOME");
++    if (!home || !home[0]) {
++        if (const struct passwd* pw = getpwuid(getuid())) home = pw->pw_dir;
++    }
++    if (home && home[0]) {
++        candidates.push_back(std::filesystem::u8path(home) / "Library" / "Application Support" / "MachVeil");
++    }
++    const char* tmpEnv = std::getenv("TMPDIR");
++    const std::filesystem::path tmpBase = (tmpEnv && tmpEnv[0]) ? std::filesystem::u8path(tmpEnv) : std::filesystem::u8path("/tmp");
++    candidates.push_back(tmpBase / ("MachVeil-" + std::to_string((unsigned long)getuid())));
++
++    for (const auto& dir : candidates) {
++        if (ActivateVerifiedExternalDataDir(dir, bundleRoot)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++std::filesystem::path ExpandLeadingTilde(const char* raw) {
++    if (!raw || !raw[0]) return {};
++    if (raw[0] == '~' && (raw[1] == '\0' || raw[1] == '/')) {
++        const char* home = std::getenv("HOME");
++        if (!home || !home[0]) {
++            if (const struct passwd* pw = getpwuid(getuid())) home = pw->pw_dir;
++        }
++        if (!home || !home[0]) return {};
++        return std::filesystem::u8path(std::string(home) + std::string(raw + 1));
++    }
++    return std::filesystem::u8path(raw);
++}
++}  // namespace
++#endif
++
+ // the freeze report (port/src/ultra.cpp): this thread's passes round the window loop, and this thread
+ extern "C" volatile unsigned xg2_main_beats = 0;
+ extern "C" void* xg2_main_thread = nullptr;
+@@ -102,6 +292,10 @@ extern "C" void xg2_flare_depth_update(int drawn);  // port/src/flarez.cpp
+ extern "C" void xg2_flare_spots_note(void);
+ extern "C" unsigned int xg2_gfx_stamp(void);       // port/src/ultra.cpp: the frame's retrace count
+ extern "C" long long xg2_retrace_time_ns(unsigned n);  // ... and when that retrace was due (steady_clock ns)
++#ifdef __APPLE__
++extern "C" uint16_t xg2_bridge_start_wristlink_host(uint16_t preferred_port);
++extern "C" void xg2_bridge_stop_wristlink_host(void);
++#endif
+ extern "C" int xg2_is_native16(const void* p);
+ namespace Fast {
+ extern bool (*gXg2IsNative16)(const void* addr);  // our libultraship patch: palettes in PC byte order
+@@ -194,6 +388,72 @@ extern "C" void xg2_audio_play(const void* buf, unsigned int len) {
+ }
+ 
+ int main(int argc, char** argv) {
++    bool hideWindow = std::getenv("XG2_WINDOW_HIDDEN") != nullptr;
++    for (int i = 1; i < argc; i++) {
++        if (!argv[i]) continue;
++        if (std::strcmp(argv[i], "--hidden") == 0 || std::strcmp(argv[i], "--window=hidden") == 0) {
++            hideWindow = true;
++        } else if (std::strcmp(argv[i], "--window") == 0 && i + 1 < argc && argv[i + 1] &&
++                   std::strcmp(argv[i + 1], "hidden") == 0) {
++            hideWindow = true;
++        }
++    }
++#ifdef __APPLE__
++    if (hideWindow) {
++        // Keep headless Metal test runs off the Dock and prevent focus stealing while CAMetalLayer renders normally.
++        SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
++    }
++#endif
++    std::error_code launchCwdEc;
++    const auto launchCwd = std::filesystem::current_path(launchCwdEc);
++#ifdef __APPLE__
++    const std::filesystem::path macBundleRoot = MacAppBundleRoot();
++    if (!macBundleRoot.empty()) {
++        // Activate a verified writable directory strictly outside `<Bundle>.app` BEFORE `xg2_test_prestart()`,
++        // `xg2_test_mode()`, `xg2_open_log()`, or libultraship `Context` can open or truncate any file.
++        bool ok = false;
++        const bool envTestRequested = (std::getenv("XG2_REPLAY") != nullptr || std::getenv("XG2_RECORD") != nullptr);
++        if (const std::string data = Xg2LauncherDataDir(); !data.empty()) {
++            ok = ActivateVerifiedExternalDataDir(std::filesystem::u8path(data), macBundleRoot);
++        } else if (envTestRequested && !launchCwdEc && !launchCwd.empty()) {
++            ok = ActivateVerifiedExternalDataDir(launchCwd, macBundleRoot) || ActivateMacBundleUserDataDir(macBundleRoot);
++        } else {
++            ok = ActivateMacBundleUserDataDir(macBundleRoot);
++        }
++
++        // Validate `SHIP_HOME` (libultraship app-directory override) and explicit test output paths against bundleRoot.
++        if (ok) {
++            if (const char* shipHome = std::getenv("SHIP_HOME")) {
++                if (!shipHome[0] || !EnsureVerifiedWritableDirOutsideBundle(ExpandLeadingTilde(shipHome), macBundleRoot)) {
++                    ok = false;
++                }
++            }
++        }
++        if (ok) {
++            for (const char* outVar : { "XG2_RECORD", "XG2_FINGERPRINT", "XG2_PAK" }) {
++                if (const char* val = std::getenv(outVar); val && val[0]) {
++                    const auto outPath = std::filesystem::u8path(val);
++                    if (!IsPathStrictlyOutsideBundle(outPath, macBundleRoot) ||
++                        !IsPathStrictlyOutsideBundle(outPath.parent_path().empty() ? std::filesystem::path(".") : outPath.parent_path(), macBundleRoot)) {
++                        ok = false;
++                        break;
++                    }
++                }
++            }
++        }
++        if (!ok) {
++            std::fprintf(stderr, "[xg2] error: refusing to write runtime, log, or test files inside signed macOS app bundle (%s)\n",
++                         macBundleRoot.string().c_str());
++            if (!hideWindow) {
++                SDL_ShowSimpleMessageBox(
++                    SDL_MESSAGEBOX_ERROR, XG2_NAME,
++                    "Refusing to write runtime, log, or test files inside the signed macOS app bundle.",
++                    nullptr);
++            }
++            return 1;
++        }
++    }
++#endif
+     // the game's host threads first (port/src/ultra.cpp StartHost): the game keeps stack addresses in 4-byte slots,
+     // so its stacks must be below 4 GB (docs/PORT_64BIT.md), and for replay tests (port/src/testmode.cpp) at the
+     // same addresses on every run
+@@ -206,23 +466,47 @@ int main(int argc, char** argv) {
+     SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "1");
+ #endif
+     using namespace Ship;
++    const int testMode = xg2_test_mode();  // replay tests (port/src/testmode.cpp): 1 replay, 2 recording
+     // Settings, saves and logs live in the current folder (libultraship's app directory is "."). Started from
+     // a shortcut or another program, that can be anywhere: use the exe's folder, unless the current one
+     // already holds our settings (a development run folder). Started by RecompLauncher: its data folder
+-    // (port/src/launcher.cpp), so everything the game writes goes there.
+-    if (const std::string data = Xg2LauncherDataDir(); !data.empty()) {
+-        std::error_code ec;
+-        std::filesystem::create_directories(std::filesystem::u8path(data), ec);
+-        std::filesystem::current_path(std::filesystem::u8path(data), ec);
+-    } else if (!std::filesystem::exists("xg2.cfg.json")) {
+-        if (const char* base = SDL_GetBasePath()) {  // the exe's folder, UTF-8 (SDL owns the string)
++    // (port/src/launcher.cpp), so everything the game writes goes there. On macOS, a signed .app bundle uses
++    // ~/Library/Application Support/MachVeil so runtime writes never mutate the bundle.
++#ifdef __APPLE__
++    if (macBundleRoot.empty())
++#endif
++    {
++        if (const std::string data = Xg2LauncherDataDir(); !data.empty()) {
+             std::error_code ec;
+-            std::filesystem::current_path(std::filesystem::u8path(base), ec);
++            std::filesystem::create_directories(std::filesystem::u8path(data), ec);
++            std::filesystem::current_path(std::filesystem::u8path(data), ec);
++        } else if (!std::filesystem::exists("xg2.cfg.json")) {
++            if (const char* base = SDL_GetBasePath()) {  // the exe's folder, UTF-8 (SDL owns the string)
++                std::error_code ec;
++                std::filesystem::current_path(std::filesystem::u8path(base), ec);
++            }
++        }
++    }
++#ifdef __APPLE__
++    if (!macBundleRoot.empty()) {
++        const auto resolvedAppDir = std::filesystem::u8path(Context::GetPathRelativeToAppDirectory(""));
++        const auto resolvedLogsDir = std::filesystem::u8path(Context::GetPathRelativeToAppDirectory("logs"));
++        if (!IsPathStrictlyOutsideBundle(resolvedAppDir, macBundleRoot) ||
++            !IsPathStrictlyOutsideBundle(resolvedLogsDir, macBundleRoot)) {
++            std::fprintf(stderr, "[xg2] error: resolved application log/config directory falls inside signed macOS app bundle (%s)\n",
++                         macBundleRoot.string().c_str());
++            if (!hideWindow) {
++                SDL_ShowSimpleMessageBox(
++                    SDL_MESSAGEBOX_ERROR, XG2_NAME,
++                    "Resolved application log/config directory falls inside the signed macOS app bundle.",
++                    nullptr);
++            }
++            return 1;
+         }
+     }
++#endif
+     xg2_open_log(Context::GetPathRelativeToAppDirectory("logs").c_str());
+     xg2_log_system_info();
+-    const int testMode = xg2_test_mode();  // replay tests (port/src/testmode.cpp): 1 replay, 2 recording
+     if (!testMode) Xg2CheckLastRun(Context::GetPathRelativeToAppDirectory("logs/xg2-previous.log"));
+     xg2_note_main_thread();  // this thread, for the freeze report's call stack (port/src/ultra.cpp)
+     // (libultraship uses the second name for the window's title only; files and folders are named in this file)
+@@ -330,6 +614,13 @@ int main(int argc, char** argv) {
+         resources->Init(rmArgs);
+         console->Init();
+         window->Init();
++        if (hideWindow) {
++            int winCount = 0;
++            if (SDL_Window** wins = SDL_GetWindows(&winCount)) {
++                for (int i = 0; i < winCount; i++) SDL_HideWindow(wins[i]);
++                SDL_free(wins);
++            }
++        }
+         std::fprintf(stderr, "[xg2] renderer: %s\n", window->GetWindowBackendName().c_str());  // for bug reports
+         fileDrop->Init();
+         audio->Init();
+@@ -346,7 +637,13 @@ int main(int argc, char** argv) {
+     if (!romError.empty()) {
+         // a ROM given on the command line (RecompLauncher passes the player's, already checked) is used without
+         // asking; if it can't be used, the picker below opens and says why
+-        const std::string given = Xg2CommandLineRom();
++        std::string given = Xg2CommandLineRom();
++        if (!given.empty() && !launchCwdEc) {
++            const auto relPath = std::filesystem::u8path(given);
++            if (relPath.is_relative()) {
++                given = (launchCwd / relPath).lexically_normal().string();
++            }
++        }
+         if (!given.empty()) {
+             std::fprintf(stderr, "[xg2] %s\n", romError.c_str());
+             romError = Xg2InstallRom(given);
+@@ -407,7 +704,12 @@ int main(int argc, char** argv) {
+     Fast::gXg2MemReplace = &Xg2InterpMem;  // ... and reflection directions
+     Xg2ProfilerStart();                    // XG2_PROFILE=1: where this (the render) thread spends its time
+     xg2_start_game();
+-    if (!testMode) Xg2ShowStartHint();  // how to open the menu, for a few seconds (until it has been opened once)
++    if (!testMode) {
++        Xg2ShowStartHint();  // how to open the menu, for a few seconds (until it has been opened once)
++#ifdef __APPLE__
++        (void)xg2_bridge_start_wristlink_host(0);
++#endif
++    }
+     // The game logic keeps the N64's pace: a new frame every 2 retraces (30 a second in races, slower in some
+     // menus). Graphics > Frame rate above 30 draws extra frames in between (port/src/interp.cpp): each one
+     // shows a recorded game frame with every 3D object's matrix blended between that game frame and the one
+@@ -659,6 +961,11 @@ int main(int argc, char** argv) {
+     // audio object, which logs through a logger already gone) crashed on the way out; a launcher would report
+     // that as a crash. Settings are saved as they change; the window's own state (fullscreen, size, position) is
+     // saved by libultraship only in that teardown, so it is written here.
++    if (!testMode) {
++#ifdef __APPLE__
++        xg2_bridge_stop_wristlink_host();
++#endif
++    }
+     window->SaveWindowToConfig();
+     config->Save();
+     std::fprintf(stderr, "%s\n", kClosedNormally);  // (the next start looks for it: Xg2CheckLastRun)
+diff --git a/port/src/menu.cpp b/port/src/menu.cpp
+index 265dc9d..b4af4a8 100644
+--- a/port/src/menu.cpp
++++ b/port/src/menu.cpp
+@@ -37,6 +37,7 @@
+ #include <vector>
+ 
+ #include "menu.h"
++#include "p32.h"
+ #include "pcmusic.h"
+ #include "pcsfx.h"
+ #include "version.h"
+@@ -1525,19 +1526,20 @@ class Xg2Menu : public Ship::GuiWindow {
+         std::memcpy(&prof, D_800E4448 + player * 120, 4);
+         if (!prof) std::memcpy(&prof, D_80182EA8 + 0x16F8 + player * 4, 4);
+         if (prof < 0x10000) return false;
++        const uintptr_t profAddr = (uintptr_t)xg2_p32_decode(prof);
+         const uintptr_t first = (uintptr_t)(D_80182EA8 + 0xB88);
+-        if ((uintptr_t)prof < first || (uintptr_t)prof >= first + 8 * 0x5C || ((uintptr_t)prof - first) % 0x5C) {
++        if (profAddr < first || profAddr >= first + 8 * 0x5C || (profAddr - first) % 0x5C) {
+             return false;
+         }
+         if (name) {
+             name->clear();
+-            const char* s = (const char*)(uintptr_t)prof + 0x15;
++            const char* s = (const char*)profAddr + 0x15;
+             for (int i = 0; i < 11 && s[i] >= 0x20 && s[i] < 0x7F; i++) *name += s[i];
+         }
+         uint16_t seen = 0;
+         for (int i = 0; i < 11; i++) {
+             int32_t v;
+-            std::memcpy(&v, (const unsigned char*)(uintptr_t)prof + 0x28 + i * 4, 4);
++            std::memcpy(&v, (const unsigned char*)profAddr + 0x28 + i * 4, 4);
+             // one N64 button each, all different
+             if (v <= 0 || (v & (v - 1)) || (v & ~kLayoutButtons) || (seen & v)) return false;
+             seen |= (uint16_t)v;
+@@ -3050,7 +3052,7 @@ static uint32_t sCheatPoolUsed = 0;
+ extern "C" void xg2_cheat_pool_reset(void) { sCheatPoolUsed = 0; }
+ static void SdLoad(int id) {
+     const int keepAt = D_80090D00, keepRoom = D_80090D04;
+-    const uint32_t base = (uint32_t)(uintptr_t)sCheatPool;
++    const uint32_t base = xg2_p32_encode(sCheatPool);
+     D_80090D00 = (int)(base + sCheatPoolUsed);
+     D_80090D04 = (int)(sizeof sCheatPool - sCheatPoolUsed);
+     func_800EAFE8(id);
+@@ -3102,8 +3104,13 @@ extern "C" int16_t* xg2_pickup_mix(int16_t* list, uint8_t* start) {
+ // What the game's HUD drawing adds to the cheats in force when it asks "no HUD?" (src/funcs/8006D1EC.c, PC
+ // only): the No HUD cheat's bit with Graphics > Hide race HUD chosen. Only that drawing sees it; the cheat
+ // words stay as they are. Never in a replay test.
++#ifndef _WIN32
++extern "C" __attribute__((weak)) int xg2_bridge_suppress_hud(void) { return 0; }
++#else
++static inline int xg2_bridge_suppress_hud(void) { return 0; }
++#endif
+ extern "C" int xg2_hud_hidden(void) {
+-    return sHudHidden && !xg2_test_mode() ? 0x4000 : 0;
++    return (sHudHidden || xg2_bridge_suppress_hud()) && !xg2_test_mode() ? 0x4000 : 0;
+ }
+ // Graphics > Hide "Wrong way" (DrawWrongWay), as the game's drawing of the sign asks (src/overlay_2/80109A88.c).
+ // Never in a replay test.
+diff --git a/port/src/p32.h b/port/src/p32.h
+index 4579ab1..192265c 100644
+--- a/port/src/p32.h
++++ b/port/src/p32.h
+@@ -2,8 +2,29 @@
+  * game's own definition is in include/common.h): a pointer the game keeps in memory is 4 bytes, also in the
+  * 64-bit build. docs/PORT_64BIT.md */
+ #pragma once
++#include <stdint.h>
++
++#ifdef __aarch64__
++#ifdef __cplusplus
++extern "C" uintptr_t g_xg2_ptr_base;
++#else
++extern uintptr_t g_xg2_ptr_base;
++#endif
++static inline uint32_t xg2_p32_encode(const void* p) {
++    uintptr_t u = (uintptr_t)p;
++    uintptr_t lo = g_xg2_ptr_base + (uintptr_t)0x80000000ULL;
++    return (u - lo < (uintptr_t)0x80000000ULL) ? (uint32_t)(u - g_xg2_ptr_base) : (uint32_t)u;
++}
++static inline void* xg2_p32_decode(uint32_t w) {
++    return (w >= 0x80000000u) ? (void*)(g_xg2_ptr_base + (uintptr_t)w) : (void*)(uintptr_t)w;
++}
++#else
++static inline uint32_t xg2_p32_encode(const void* p) { return (uint32_t)(uintptr_t)p; }
++static inline void* xg2_p32_decode(uint32_t w) { return (void*)(uintptr_t)w; }
++#endif
++
+ #ifndef P32
+-#if defined(_WIN64) || defined(__x86_64__)
++#if defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)
+ #define P32 __ptr32 __uptr
+ #else
+ #define P32
+@@ -11,9 +32,9 @@
+ #endif
+ /* PC_FN(f): call through a 4-byte function pointer (see include/common.h); C only (__typeof__) */
+ #ifndef PC_FN
+-#if (defined(_WIN64) || defined(__x86_64__)) && !defined(__cplusplus) && defined(__clang__)
++#if (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)) && !defined(__cplusplus) && defined(__clang__)
+ #define PC_FN(f) ((__typeof_unqual__(*(f)) *)(f))
+-#elif (defined(_WIN64) || defined(__x86_64__)) && !defined(__cplusplus)
++#elif (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)) && !defined(__cplusplus)
+ #define PC_FN(f) ((__typeof__(*(f)) *)(f))
+ #else
+ #define PC_FN(f) (f)
+diff --git a/port/src/pcsfx.cpp b/port/src/pcsfx.cpp
+index 95cf821..544aa47 100644
+--- a/port/src/pcsfx.cpp
++++ b/port/src/pcsfx.cpp
+@@ -29,6 +29,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "p32.h"
+ #include "pcmusic.h"
+ #include "pcsfx.h"
+ 
+@@ -63,7 +64,10 @@ uint32_t Get32(const uint8_t* p) {
+     std::memcpy(&v, p, 4);
+     return v;
+ }
+-uint8_t* Ptr(const uint8_t* field) { return (uint8_t*)(uintptr_t)Get32(field); }
++uint8_t* Ptr(const uint8_t* field) {
++    const uint32_t v = Get32(field);
++    return v ? (uint8_t*)xg2_p32_decode(v) : nullptr;
++}
+ 
+ std::string Lower(std::string s) {
+     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+@@ -168,8 +172,12 @@ void Load() {
+     sLoaded = -1;
+     const std::string dir = WavsDir();
+     if (dir.empty()) return;
+-    if (((uintptr_t)(sSamples + sizeof sSamples) >> 32) != 0 || ((uintptr_t)(sTables + kSounds) >> 32) != 0) {
+-        std::fprintf(stderr, "[xg2] PC sound effects: this program's memory is not below 4 GB; left off\n");
++    const uint8_t* const sEnd = sSamples + sizeof(sSamples) - 1;
++    const uint8_t* const tBeg = &sTables[0][0];
++    const uint8_t* const tEnd = &sTables[kSounds - 1][sizeof(sTables[0]) - 1];
++    if (xg2_p32_decode(xg2_p32_encode(sSamples)) != sSamples || xg2_p32_decode(xg2_p32_encode(sEnd)) != sEnd ||
++        xg2_p32_decode(xg2_p32_encode(tBeg)) != tBeg || xg2_p32_decode(xg2_p32_encode(tEnd)) != tEnd) {
++        std::fprintf(stderr, "[xg2] PC sound effects: this program's memory is not in the 32-bit arena; left off\n");
+         return;
+     }
+     std::map<std::string, std::string> files;  // (names as they are on disk: Linux tells case apart)
+@@ -183,7 +191,7 @@ void Load() {
+     std::vector<int16_t> pc, n64;
+     for (const Match& m : kMatches) {
+         if (m.sound < 0 || m.sound >= sBank || sSound[m.sound] == nullptr || sHas[m.sound]) continue;
+-        const uint8_t* wt = (const uint8_t*)(uintptr_t)sOwn[m.sound];
++        const uint8_t* wt = sOwn[m.sound] ? (const uint8_t*)xg2_p32_decode(sOwn[m.sound]) : nullptr;
+         auto it = files.find(m.file);
+         if (wt == nullptr || it == files.end() || !ReadWav(it->second, pc) || (int)pc.size() != m.pcLen) continue;
+         if (!DecodeN64(wt, n64) || (int)n64.size() != m.n64Len) continue;  // (another ROM or PC release: not ours)
+@@ -203,7 +211,7 @@ void Load() {
+         }
+         sUsed = at + bytes;
+         uint8_t* t = sTables[m.sound];
+-        const uint32_t base = (uint32_t)(uintptr_t)(sSamples + at);
++        const uint32_t base = xg2_p32_encode(sSamples + at);
+         const int32_t len = (int32_t)bytes;
+         std::memset(t, 0, 20);
+         std::memcpy(t, &base, 4);
+@@ -234,7 +242,7 @@ void Apply() {  // (the lock is held)
+     int n = 0;
+     for (int i = 0; i < sBank; i++) {
+         if (!sHas[i]) continue;
+-        const uint32_t to = on ? (uint32_t)(uintptr_t)sTables[i] : sOwn[i];
++        const uint32_t to = on ? xg2_p32_encode(sTables[i]) : sOwn[i];
+         std::memcpy(sSound[i] + 8, &to, 4);  // ALSound.wavetable: read when a sound is started
+         n++;
+     }
+@@ -282,7 +290,7 @@ void xg2_pcsfx_bank(uint8_t* file) {
+ 
+ // is this sample address one of ours (in memory already: no cartridge read)?
+ int xg2_pcsfx_has(uint32_t addr) {
+-    const uint32_t lo = (uint32_t)(uintptr_t)sSamples;
++    const uint32_t lo = xg2_p32_encode(sSamples);
+     return addr >= lo && addr - lo < sizeof sSamples;
+ }
+ }
+diff --git a/port/src/posix.cpp b/port/src/posix.cpp
+index 092a79f..cf651c1 100644
+--- a/port/src/posix.cpp
++++ b/port/src/posix.cpp
+@@ -1,6 +1,6 @@
+-// port/src/posix.cpp (Linux build only): what the Windows build gets from Windows itself.
++// port/src/posix.cpp (Linux & Apple Darwin builds): what the Windows build gets from Windows itself.
+ //   - pausing a game thread where it is and reading where it stopped (ultra.cpp's preemption and test timer;
+-//     Windows: SuspendThread / GetThreadContext), with signals
++//     Windows: SuspendThread / GetThreadContext; Darwin: Mach thread_suspend / thread_get_state; Linux: signals)
+ //   - the crash report (signal handlers, in place of crash.cpp's exception filter), the log file, the system report
+ //   - the command line's --rom and the launcher's data folder (launcher.cpp), starting a fresh copy of the game
+ #include "posix.h"
+@@ -10,15 +10,29 @@
+ #include <fcntl.h>
+ #include <pthread.h>
+ #include <sched.h>
+-#include <semaphore.h>
+ #include <signal.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+-#include <sys/sysinfo.h>
+ #include <sys/uio.h>
+ #include <sys/utsname.h>
+-#include <ucontext.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#include <mach-o/dyld.h>
++#include <mach/mach.h>
++#if TARGET_OS_OSX
++#include <crt_externs.h>
++#include <mach/mach_vm.h>
++#else
++#include <mach/vm_map.h>
++#endif
++#include <sys/sysctl.h>
++#include <sys/ucontext.h>
++#else
++#include <semaphore.h>
++#include <sys/sysinfo.h>
++#include <ucontext.h>
++#endif
+ 
+ #include <atomic>
+ #include <cerrno>
+@@ -37,6 +51,122 @@
+ extern "C" const char* xg2_low_note(void);  // port/src/lowmem.cpp
+ 
+ // ---------------------------------------------------------------- pausing a thread
++#ifdef __APPLE__
++// On Darwin, macOS sem_init fails with ENOSYS and Mach provides direct kernel-level thread suspension and register
++// state inspection (like Windows SuspendThread / GetThreadContext), without async-signal reentrancy hazards.
++namespace {
++struct Host {
++    pthread_t th = nullptr;
++    mach_port_t mach_th = MACH_PORT_NULL;
++    std::atomic<uintptr_t> ip{ 0 };
++};
++thread_local Host* tHost = nullptr;
++}  // namespace
++
++void* xg2_host_self(void) {
++    if (!tHost) {
++        tHost = new Host;
++        tHost->th = pthread_self();
++        tHost->mach_th = pthread_mach_thread_np(tHost->th);
++    }
++    return tHost;
++}
++
++bool xg2_host_suspend(void* host) {
++    Host* h = (Host*)host;
++    if (!h || h == tHost || h->mach_th == MACH_PORT_NULL) return false;
++    if (thread_suspend(h->mach_th) != KERN_SUCCESS) return false;
++#if defined(__aarch64__)
++    arm_thread_state64_t state = {};
++    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
++    if (thread_get_state(h->mach_th, ARM_THREAD_STATE64, (thread_state_t)&state, &count) == KERN_SUCCESS) {
++        h->ip.store((uintptr_t)__darwin_arm_thread_state64_get_pc(state), std::memory_order_relaxed);
++    } else {
++        h->ip.store(0, std::memory_order_relaxed);
++    }
++#elif defined(__x86_64__)
++    x86_thread_state64_t state = {};
++    mach_msg_type_number_t count = x86_THREAD_STATE64_COUNT;
++    if (thread_get_state(h->mach_th, x86_THREAD_STATE64, (thread_state_t)&state, &count) == KERN_SUCCESS) {
++        h->ip.store((uintptr_t)state.__rip, std::memory_order_relaxed);
++    } else {
++        h->ip.store(0, std::memory_order_relaxed);
++    }
++#endif
++    return true;
++}
++
++uintptr_t xg2_host_ip(void* host) {
++    return host ? ((Host*)host)->ip.load(std::memory_order_relaxed) : 0;
++}
++
++void xg2_host_resume(void* host) {
++    Host* h = (Host*)host;
++    if (!h || h->mach_th == MACH_PORT_NULL) return;
++    const kern_return_t kr = thread_resume(h->mach_th);
++    if (kr != KERN_SUCCESS) {
++        char buf[128];
++        const int n = std::snprintf(buf, sizeof buf, "[xg2] fatal: thread_resume(0x%x) failed (kr=%d)\n",
++                                    (unsigned)h->mach_th, (int)kr);
++        if (n > 0) {
++            const ssize_t w = write(STDERR_FILENO, buf, (size_t)(n < (int)sizeof buf ? n : (int)sizeof buf - 1));
++            (void)w;
++        }
++        std::abort();
++    }
++}
++
++bool xg2_host_abort_to(void* host, void (*landing)(void)) {
++    Host* h = (Host*)host;
++    if (!h || h->mach_th == MACH_PORT_NULL || !landing) return false;
++    bool redirected = false;
++#if defined(__aarch64__)
++    arm_thread_state64_t state = {};
++    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
++    if (thread_get_state(h->mach_th, ARM_THREAD_STATE64, (thread_state_t)&state, &count) == KERN_SUCCESS &&
++        count == ARM_THREAD_STATE64_COUNT) {
++        const uintptr_t sp = ((uintptr_t)__darwin_arm_thread_state64_get_sp(state) - 128u) & ~uintptr_t(0xFu);
++        __darwin_arm_thread_state64_set_sp(state, (void*)sp);
++        __darwin_arm_thread_state64_set_pc_fptr(state, landing);
++        redirected =
++            (thread_set_state(h->mach_th, ARM_THREAD_STATE64, (thread_state_t)&state, ARM_THREAD_STATE64_COUNT) ==
++             KERN_SUCCESS);
++    }
++#elif defined(__x86_64__)
++    x86_thread_state64_t state = {};
++    mach_msg_type_number_t count = x86_THREAD_STATE64_COUNT;
++    if (thread_get_state(h->mach_th, x86_THREAD_STATE64, (thread_state_t)&state, &count) == KERN_SUCCESS &&
++        count == x86_THREAD_STATE64_COUNT) {
++        state.__rsp = ((state.__rsp - 128u) & ~uint64_t(0xFu)) - 8u;
++        state.__rip = (uint64_t)(uintptr_t)landing;
++        redirected =
++            (thread_set_state(h->mach_th, x86_THREAD_STATE64, (thread_state_t)&state, x86_THREAD_STATE64_COUNT) ==
++             KERN_SUCCESS);
++    }
++#endif
++    if (!redirected) return false;
++    xg2_host_resume(host);
++    return true;
++}
++
++bool xg2_readable(const void* p, size_t n) {
++    if (!p) return false;
++    if (n == 0) n = 1;
++    char buf[64];
++    if (n > sizeof buf) n = sizeof buf;
++#if TARGET_OS_OSX
++    mach_vm_size_t outSize = 0;
++    return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)p, (mach_vm_size_t)n, (mach_vm_address_t)buf,
++                                  &outSize) == KERN_SUCCESS &&
++           outSize == (mach_vm_size_t)n;
++#else
++    vm_size_t outSize = 0;
++    return vm_read_overwrite(mach_task_self(), (vm_address_t)p, (vm_size_t)n, (vm_address_t)buf, &outSize) ==
++               KERN_SUCCESS &&
++           outSize == (vm_size_t)n;
++#endif
++}
++#else
+ // A request (SIGUSR1) makes the thread note where it was and wait inside the signal handler until told to go on
+ // (SIGUSR2). SIGUSR2 is blocked while the handler runs and let through only by sigsuspend, so a "go on" sent before
+ // the thread reaches sigsuspend stays pending instead of being lost. A thread paused in game code holds no locks
+@@ -47,6 +177,7 @@ struct Host {
+     sem_t stopped;                   // posted by the handler once the thread is held
+     std::atomic<bool> go{ false };   // set before SIGUSR2: carry on
+     std::atomic<uintptr_t> ip{ 0 };  // where it was when it stopped
++    std::atomic<void (*)(void)> abortTo{ nullptr };
+ };
+ thread_local Host* tHost = nullptr;
+ 
+@@ -54,12 +185,26 @@ void OnStop(int, siginfo_t*, void* uc) {
+     Host* h = tHost;
+     if (!h) return;
+     const int saved = errno;
++#if defined(__aarch64__)
++    h->ip = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.pc;
++#else
+     h->ip = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.gregs[REG_RIP];
++#endif
+     sem_post(&h->stopped);
+     sigset_t wait;
+     pthread_sigmask(SIG_SETMASK, nullptr, &wait);
+     sigdelset(&wait, SIGUSR2);
+     while (!h->go.exchange(false)) sigsuspend(&wait);
++    if (auto landing = h->abortTo.exchange(nullptr)) {
++#if defined(__aarch64__)
++        ((ucontext_t*)uc)->uc_mcontext.sp = (((ucontext_t*)uc)->uc_mcontext.sp - 128u) & ~uint64_t(0xFu);
++        ((ucontext_t*)uc)->uc_mcontext.pc = (uint64_t)(uintptr_t)landing;
++#else
++        ((ucontext_t*)uc)->uc_mcontext.gregs[REG_RSP] =
++            ((((ucontext_t*)uc)->uc_mcontext.gregs[REG_RSP] - 128) & ~greg_t(0xF)) - 8;
++        ((ucontext_t*)uc)->uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)landing;
++#endif
++    }
+     errno = saved;
+ }
+ void OnGo(int) {}
+@@ -117,13 +262,23 @@ void xg2_host_resume(void* host) {
+     pthread_kill(h->th, SIGUSR2);
+ }
+ 
++bool xg2_host_abort_to(void* host, void (*landing)(void)) {
++    Host* h = (Host*)host;
++    if (!h || !landing) return false;
++    h->abortTo.store(landing, std::memory_order_release);
++    xg2_host_resume(host);
++    return true;
++}
++
+ // whether n bytes at p can be read: the kernel copies them for us, and refuses (EFAULT) where we may not read
+ bool xg2_readable(const void* p, size_t n) {
++    if (!p) return false;
+     char buf[64];
+     if (n > sizeof buf) n = sizeof buf;
+     struct iovec local = { buf, n }, remote = { const_cast<void*>(p), n };
+     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)n;
+ }
++#endif
+ 
+ // ---------------------------------------------------------------- crash report
+ // game globals worth seeing in a crash report (as crash.cpp's): the memory allocator, the text, the task list
+@@ -131,7 +286,7 @@ extern "C" int D_80090CF8, D_80090D00, D_80090D04, D_80090D08, D_80090D0C, D_801
+ extern "C" unsigned short D_80092B78;  // handle of the loaded text
+ extern "C" unsigned int D_80092B74;    // language code
+ extern "C" unsigned int D_80092CB8;    // task count
+-extern "C" struct { void* P32 desc; unsigned flags; int count; } D_80182348[];  // task list (func_800625C0)
++extern "C" struct { uint32_t desc; unsigned flags; int count; } D_80182348[];  // task list (func_800625C0)
+ extern "C" unsigned int xg2_pc_to_n64(const void* p);
+ extern "C" void* g_xg2_last_cmd;  // libultraship interpreter (port/patches/libultraship.patch)
+ extern "C" void xg2_print_gfx_stack(void);
+@@ -156,24 +311,49 @@ void PrintFrames(void* const* frames, int n) {
+ void OnCrash(int sig, siginfo_t* si, void* uc) {
+     static std::atomic<int> once{ 0 };
+     if (once++) _exit(3);  // a crash inside the report, or on a second thread
+-    const uintptr_t ip = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.gregs[REG_RIP];
++    uintptr_t ip = 0, fp = 0, sp = 0;
++    if (uc) {
++#if defined(__APPLE__) && defined(__aarch64__)
++        const auto& ss = ((ucontext_t*)uc)->uc_mcontext->__ss;
++        ip = (uintptr_t)__darwin_arm_thread_state64_get_pc(ss);
++        fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(ss);
++        sp = (uintptr_t)__darwin_arm_thread_state64_get_sp(ss);
++#elif defined(__APPLE__) && defined(__x86_64__)
++        const auto& ss = ((ucontext_t*)uc)->uc_mcontext->__ss;
++        ip = (uintptr_t)ss.__rip;
++        fp = (uintptr_t)ss.__rbp;
++        sp = (uintptr_t)ss.__rsp;
++#elif defined(__aarch64__)
++        ip = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.pc;
++        fp = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.regs[29];
++        sp = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.sp;
++#else
++        ip = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.gregs[REG_RIP];
++        fp = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.gregs[REG_RBP];
++        sp = (uintptr_t)((ucontext_t*)uc)->uc_mcontext.gregs[REG_RSP];
++#endif
++    }
+     std::fprintf(stderr, "[xg2] heap: next %08X  pool %08X size %08X  pool2 %08X size %08X  last header %08X\n",
+                  D_80090CF8, D_80090D00, D_80090D04, D_80090D08, D_80090D0C, D_80192880);
+     std::fprintf(stderr, "[xg2] text handle %u language %08X\n", D_80092B78, D_80092B74);
+     if (g_xg2_last_cmd) {  // display-list command being drawn, with the 16 before it, and the calls leading there
+         const unsigned* c = (const unsigned*)g_xg2_last_cmd;
+         std::fprintf(stderr, "[xg2] last gfx command at %p (N64 %08X):\n", (void*)c, xg2_pc_to_n64(c));
+-        for (int i = -16; i <= 0; i++) std::fprintf(stderr, "    %08X %08X\n", c[i * 2], c[i * 2 + 1]);
++        if (xg2_readable(c - 32, 34 * sizeof(unsigned))) {
++            for (int i = -16; i <= 0; i++) std::fprintf(stderr, "    %08X %08X\n", c[i * 2], c[i * 2 + 1]);
++        }
+         xg2_print_gfx_stack();
+     }
+     for (unsigned i = 0; i < D_80092CB8 && i < 32; i++) {
+-        void* P32* d = (void* P32*)D_80182348[i].desc;
++        const uint32_t* d = (const uint32_t*)xg2_p32_decode(D_80182348[i].desc);
++        const bool ok = xg2_readable(d, 4 * sizeof(uint32_t));
+         std::fprintf(stderr, "[xg2] task %u: desc N64 %08X flags %X  callbacks %p %p %p %p\n", i, xg2_pc_to_n64(d),
+-                     D_80182348[i].flags, d ? (void*)d[0] : nullptr, d ? (void*)d[1] : nullptr,
+-                     d ? (void*)d[2] : nullptr, d ? (void*)d[3] : nullptr);
++                     D_80182348[i].flags, ok ? xg2_p32_decode(d[0]) : nullptr, ok ? xg2_p32_decode(d[1]) : nullptr,
++                     ok ? xg2_p32_decode(d[2]) : nullptr, ok ? xg2_p32_decode(d[3]) : nullptr);
+     }
+-    std::fprintf(stderr, "\n[xg2] CRASH: %s at %p (%s)\n", SignalName(sig), (void*)ip, xg2_symbol((void*)ip));
+-    if (sig == SIGSEGV || sig == SIGBUS) std::fprintf(stderr, "[xg2] address %p\n", si->si_addr);
++    std::fprintf(stderr, "\n[xg2] CRASH: %s at %p (%s) [fp=%p sp=%p]\n", SignalName(sig), (void*)ip,
++                 xg2_symbol((void*)ip), (void*)fp, (void*)sp);
++    if ((sig == SIGSEGV || sig == SIGBUS) && si) std::fprintf(stderr, "[xg2] address %p\n", si->si_addr);
+     void* frames[48];
+     PrintFrames(frames, backtrace(frames, 48));
+     std::fflush(stderr);
+@@ -264,6 +444,34 @@ extern "C" void xg2_open_log(const char* logDir) {
+ // libultraship's log)
+ extern "C" void xg2_log_system_info(void) {
+     std::fprintf(stderr, "[xg2] " XG2_NAME " %s (built %s)\n", XG2_VERSION, __DATE__);
++#ifdef __APPLE__
++    struct utsname u = {};
++    uname(&u);
++    char prodVer[64] = {};
++    size_t len = sizeof prodVer - 1;
++    if (sysctlbyname("kern.osproductversion", prodVer, &len, nullptr, 0) == 0 && prodVer[0]) {
++        std::fprintf(stderr, "[xg2] Darwin %s (OS %s, %s)\n", u.release, prodVer, u.machine);
++    } else {
++        std::fprintf(stderr, "[xg2] Darwin %s (%s)\n", u.release, u.machine);
++    }
++    char cpu[128] = "Apple Silicon";
++    len = sizeof cpu - 1;
++    if (sysctlbyname("machdep.cpu.brand_string", cpu, &len, nullptr, 0) != 0 || !cpu[0]) {
++        std::snprintf(cpu, sizeof cpu, "%s", u.machine[0] ? u.machine : "Apple Silicon");
++    }
++    int ncpu = 0;
++    len = sizeof ncpu;
++    if (sysctlbyname("hw.logicalcpu", &ncpu, &len, nullptr, 0) != 0 || ncpu <= 0) {
++        len = sizeof ncpu;
++        if (sysctlbyname("hw.ncpu", &ncpu, &len, nullptr, 0) != 0 || ncpu <= 0) {
++            ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
++        }
++    }
++    uint64_t memBytes = 0;
++    len = sizeof memBytes;
++    sysctlbyname("hw.memsize", &memBytes, &len, nullptr, 0);
++    std::fprintf(stderr, "[xg2] CPU %s, %d threads; %llu MB RAM\n", cpu, ncpu, (unsigned long long)(memBytes >> 20));
++#else
+     std::string os = "Linux";
+     std::ifstream rel("/etc/os-release");
+     for (std::string line; std::getline(rel, line);) {
+@@ -289,6 +497,7 @@ extern "C" void xg2_log_system_info(void) {
+     std::fprintf(stderr, "[xg2] CPU %s, %ld threads; %llu MB RAM\n", cpu.c_str(), sysconf(_SC_NPROCESSORS_ONLN),
+                  ((unsigned long long)si.totalram * si.mem_unit) >> 20);
+     if (std::getenv("SteamDeck")) std::fprintf(stderr, "[xg2] Steam Deck (game mode)\n");
++#endif
+     std::fputs(xg2_low_note(), stderr);  // the address ranges start-up couldn't have where planned (lowmem.cpp)
+ }
+ 
+@@ -296,6 +505,17 @@ extern "C" void xg2_log_system_info(void) {
+ namespace {
+ std::vector<std::string> Args() {  // this process's command line
+     std::vector<std::string> out;
++#ifdef __APPLE__
++#if TARGET_OS_OSX
++    const int* argcPtr = _NSGetArgc();
++    char*** argvPtr = _NSGetArgv();
++    if (argcPtr && argvPtr && *argvPtr) {
++        for (int i = 0; i < *argcPtr; i++) {
++            if ((*argvPtr)[i]) out.emplace_back((*argvPtr)[i]);
++        }
++    }
++#endif
++#else
+     std::ifstream f("/proc/self/cmdline", std::ios::binary);
+     const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+     for (size_t at = 0; at < all.size();) {
+@@ -304,6 +524,7 @@ std::vector<std::string> Args() {  // this process's command line
+         if (end == std::string::npos) break;
+         at = end + 1;
+     }
++#endif
+     return out;
+ }
+ }  // namespace
+@@ -327,21 +548,40 @@ std::string Xg2LauncherDataDir() {
+ 
+ // start a fresh copy of the game (same program, folder and command line); the caller then closes this one
+ extern "C" int xg2_start_new_instance(void) {
++#if defined(__APPLE__) && !TARGET_OS_OSX
++    return 0;
++#else
+     const auto a = Args();
+     if (a.empty()) return 0;
++#ifdef __APPLE__
++    uint32_t exeSize = 0;
++    _NSGetExecutablePath(nullptr, &exeSize);
++    if (exeSize == 0) return 0;
++    std::vector<char> exeBuf(exeSize + 1, '\0');
++    if (_NSGetExecutablePath(exeBuf.data(), &exeSize) != 0) return 0;
++    char resolved[4096] = {};
++    const char* exePath = realpath(exeBuf.data(), resolved) ? resolved : exeBuf.data();
++#else
++    const char* exePath = "/proc/self/exe";
++#endif
+     std::vector<char*> argv;  // (made before fork: the child may only exec)
+     for (const auto& s : a) argv.push_back(const_cast<char*>(s.c_str()));
+     argv.push_back(nullptr);
+     const pid_t pid = fork();
+     if (pid < 0) return 0;
+     if (pid == 0) {
+-        execv("/proc/self/exe", argv.data());
++        execv(exePath, argv.data());
+         _exit(127);
+     }
+     return 1;
++#endif
+ }
+ 
+ // developer aid, Windows only (port/src/profiler.cpp): on Linux, perf does the same
+ void Xg2ProfilerStart() {
++#ifdef __APPLE__
++    if (std::getenv("XG2_PROFILE")) std::fprintf(stderr, "[xg2] XG2_PROFILE is Windows only (on macOS: sample / Instruments)\n");
++#else
+     if (std::getenv("XG2_PROFILE")) std::fprintf(stderr, "[xg2] XG2_PROFILE is Windows only (on Linux: perf record)\n");
++#endif
+ }
+diff --git a/port/src/posix.h b/port/src/posix.h
+index 734d7b4..b246458 100644
+--- a/port/src/posix.h
++++ b/port/src/posix.h
+@@ -9,6 +9,7 @@ void* xg2_host_self(void);
+ bool xg2_host_suspend(void* host);  // returns once the thread is held
+ uintptr_t xg2_host_ip(void* host);  // where it stopped (held)
+ void xg2_host_resume(void* host);
++bool xg2_host_abort_to(void* host, void (*landing)(void));  // redirect a held thread to landing() and resume iff redirected
+ 
+ // a stack of its own for the crash report on this thread (a stack overflow leaves none to run it on)
+ void xg2_crash_stack_for_thread(void);
+diff --git a/port/src/romdata.cpp b/port/src/romdata.cpp
+index 15c0b00..8547c14 100644
+--- a/port/src/romdata.cpp
++++ b/port/src/romdata.cpp
+@@ -6,6 +6,14 @@
+ // Extreme-G 2 (USA), unpack the code blocks (LZSS / LZHUF, the same formats as tools/lzss.py and
+ // tools/lhuf.py) and apply the recipe.
+ #include "romdata.h"
++#include "p32.h"
++
++#ifdef __APPLE__
++#include <dlfcn.h>
++#include <mach-o/dyld.h>
++#include <mach-o/ldsyms.h>
++#include <mach-o/loader.h>
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -349,7 +357,7 @@ bool IsFuncStart(uint32_t v) {
+ }
+ void FixPtr(uint8_t* p) {  // big-endian N64 address -> PC pointer
+     uint32_t v = Be32(p);
+-    uintptr_t q = (uintptr_t)Relocate(v);
++    uint32_t q = xg2_p32_encode(Relocate(v));
+     std::memcpy(p, &q, 4);
+ }
+ void FixU32(uint8_t* p) {
+@@ -449,9 +457,9 @@ bool Looks32(const uint8_t* p, uint32_t nwords) {
+ void Convert32(uint8_t* p, uint32_t nwords) {
+     for (uint32_t i = 0; i < nwords; i++) {
+         uint32_t w = Be32(p + i * 4);
+-        uintptr_t out = w;
++        uint32_t out = w;
+         if (w >= 0x80000000u && w < 0x80800000u) {
+-            if (void* q = Relocate(w)) out = (uintptr_t)q;
++            if (void* q = Relocate(w)) out = xg2_p32_encode(q);
+         }
+         std::memcpy(p + i * 4, &out, 4);
+     }
+@@ -594,7 +602,7 @@ void ApplyOps(const Image& img, uint32_t lo, uint32_t hi) {
+                     // Genuine integers in this range (about -2.1e9) or floats (about -1e-38) do not occur.
+                     if (v >= 0x8004B400u && v < 0x80800000u) {
+                         if (void* p = Relocate(v)) {
+-                            v = (uint32_t)(uintptr_t)p;
++                            v = xg2_p32_encode(p);
+                             gIntPointers++;
+                         }
+                     }
+@@ -612,7 +620,7 @@ void ApplyOps(const Image& img, uint32_t lo, uint32_t hi) {
+                     uint32_t v = Be32(src);
+                     // an N64 address becomes the PC address; anything else is a number kept as is
+                     // (4 bytes in both builds: the game's pointers are 4 bytes, docs/PORT_64BIT.md)
+-                    uint32_t out = (v >= 0x80000000u && v < 0x80800000u) ? (uint32_t)(uintptr_t)Relocate(v) : v;
++                    uint32_t out = (v >= 0x80000000u && v < 0x80800000u) ? xg2_p32_encode(Relocate(v)) : v;
+                     std::memcpy(dst, &out, 4);
+                     dst += 4;
+                     break;
+@@ -1105,6 +1113,49 @@ std::string Xg2LoadRomData(const std::string& appDir, const std::string& romPath
+ //   anything else -> as it is
+ #ifdef _WIN32
+ extern "C" char __ImageBase;  // the program's first byte in memory (the linker's)
++#elif defined(__APPLE__)
++namespace {
++void GetMachImageRange(uint32_t* outLo, uint32_t* outSpan) {
++    const struct mach_header_64* mh = nullptr;
++    Dl_info info = {};
++    if (dladdr((const void*)&GetMachImageRange, &info) && info.dli_fbase) {
++        mh = (const struct mach_header_64*)info.dli_fbase;
++    } else {
++        for (uint32_t i = 0, c = _dyld_image_count(); i < c; i++) {
++            const auto* h = (const struct mach_header_64*)_dyld_get_image_header(i);
++            if (h && h->filetype == MH_EXECUTE) {
++                mh = h;
++                break;
++            }
++        }
++    }
++    *outLo = mh ? xg2_p32_encode(mh) : 0x90000000u;
++    uint32_t span = 0;
++    if (mh && mh->magic == MH_MAGIC_64) {
++        uint64_t textVm = 0, maxEnd = 0;
++        bool haveText = false;
++        const uint8_t* cmdPtr = (const uint8_t*)(mh + 1);
++        for (uint32_t i = 0; i < mh->ncmds; i++) {
++            const auto* lc = (const struct load_command*)cmdPtr;
++            if (lc->cmd == LC_SEGMENT_64) {
++                const auto* seg = (const struct segment_command_64*)cmdPtr;
++                if (std::strncmp(seg->segname, "__TEXT", 16) == 0) {
++                    textVm = seg->vmaddr;
++                    haveText = true;
++                }
++                if (std::strncmp(seg->segname, "__PAGEZERO", 16) != 0 &&
++                    std::strncmp(seg->segname, "__LINKEDIT", 16) != 0 && seg->vmsize > 0) {
++                    const uint64_t end = seg->vmaddr + seg->vmsize;
++                    if (end > maxEnd) maxEnd = end;
++                }
++            }
++            cmdPtr += lc->cmdsize;
++        }
++        if (haveText && maxEnd > textVm) span = (uint32_t)(maxEnd - textVm);
++    }
++    *outSpan = span ? span : (32u << 20);
++}
++}  // namespace
+ #else
+ extern "C" char __ehdr_start[], _end[];
+ #endif
+@@ -1115,17 +1166,19 @@ extern "C" uint32_t xg2_n64_word(uint32_t w) {
+         const uint8_t* m = (const uint8_t*)&__ImageBase;
+         int32_t nt;  // (the PE header: e_lfanew at 0x3C; SizeOfImage 0x50 into the NT headers)
+         std::memcpy(&nt, m + 0x3C, 4);
+-        imgLo = (uint32_t)(uintptr_t)m;
++        imgLo = xg2_p32_encode(m);
+         std::memcpy(&imgSpan, m + nt + 0x50, 4);
++#elif defined(__APPLE__)
++        GetMachImageRange(&imgLo, &imgSpan);
+ #else
+-        imgLo = (uint32_t)(uintptr_t)__ehdr_start;
++        imgLo = xg2_p32_encode(__ehdr_start);
+         imgSpan = (uint32_t)(_end - __ehdr_start);
+ #endif
+     }
+-    if (w - imgLo < imgSpan) return xg2_pc_to_n64((const void*)(uintptr_t)w);
++    if (w - imgLo < imgSpan) return xg2_pc_to_n64(xg2_p32_decode(w));
+     const uint32_t v = w | 0x80000000u;
+     if (v != w && v - imgLo < imgSpan) {
+-        if (const uint32_t a = xg2_pc_to_n64((const void*)(uintptr_t)v)) return a & 0x7FFFFFFFu;
++        if (const uint32_t a = xg2_pc_to_n64(xg2_p32_decode(v))) return a & 0x7FFFFFFFu;
+     }
+     return w;
+ }
+diff --git a/port/src/rompicker.cpp b/port/src/rompicker.cpp
+index 5cc6f10..214398b 100644
+--- a/port/src/rompicker.cpp
++++ b/port/src/rompicker.cpp
+@@ -66,6 +66,13 @@ std::vector<std::string> FindRoms() {
+     dirs.insert(dirs.end(), more.begin(), more.end());
+ #ifndef _WIN32
+     if (home) dirs.push_back(fs::path(home) / "Emulation" / "roms" / "n64");
++#endif
++#ifdef __APPLE__
++    if (home) {
++        dirs.push_back(fs::path(home) / "Library" / "Application Support" / "XG2");
++        dirs.push_back(fs::path(home) / "Library" / "Application Support" / "OpenEmu" / "Game Library" / "roms" /
++                       "Nintendo 64");
++    }
+ #endif
+     std::vector<std::string> out;
+     for (auto& d : dirs) {
+diff --git a/port/src/stack64.S b/port/src/stack64.S
+index e5d142d..827f045 100644
+--- a/port/src/stack64.S
++++ b/port/src/stack64.S
+@@ -1,15 +1,55 @@
+-# port/src/stack64.S (Linux build; Windows: stack64.asm): run a function on a stack of our own (the fixed-address
++# port/src/stack64.S (POSIX build; Windows: stack64.asm): run a function on a stack of our own (the fixed-address
+ # game-thread stacks, port/src/ultra.cpp RunOnFixedStack).
+ # void xg2_call_on_stack(void *arg, void (*fn)(void *), void *sp): fn never returns.
+-# System V: arg in rdi (left there for fn), fn in rsi, sp in rdx.
+     .text
++#if defined(__x86_64__)
++# System V: arg in rdi (left there for fn), fn in rsi, sp in rdx.
++#ifdef __APPLE__
++    .globl _xg2_call_on_stack
++_xg2_call_on_stack:
++#else
+     .globl xg2_call_on_stack
+     .type xg2_call_on_stack, @function
+ xg2_call_on_stack:
++#endif
+     mov %rdx, %rsp
+     and $-16, %rsp      # 16-byte aligned at the call, as the ABI wants
+     xor %ebp, %ebp      # (the end of the frame chain for debuggers)
+     call *%rsi
+     ud2
++#ifndef __APPLE__
++    .size xg2_call_on_stack, . - xg2_call_on_stack
++#endif
++#elif defined(__aarch64__)
++# AAPCS64: arg in x0 (left there for fn), fn in x1, sp in x2.
++# Non-returning unwind boundary: switches onto the committed arena stack, terminates the frame-pointer chain
++# (x29 = 0) so backtraces do not walk into the abandoned pthread stack, calls fn(arg), and traps on return.
++#ifdef __APPLE__
++    .globl _xg2_call_on_stack
++    .p2align 2
++_xg2_call_on_stack:
++#else
++    .globl xg2_call_on_stack
++    .type xg2_call_on_stack, @function
++    .p2align 2
++xg2_call_on_stack:
++#endif
++    and x8, x2, #-16    // 16-byte aligned stack pointer required by AAPCS64
++    mov sp, x8
++    mov x29, #0         // terminate frame chain at stack-switch root
++#if defined(__arm64e__)
++    blraaz x1           // authenticate C function pointer under arm64e PAC ABI
++#else
++    blr x1
++#endif
++    brk #1
++#ifndef __APPLE__
+     .size xg2_call_on_stack, . - xg2_call_on_stack
++#endif
++#else
++#error "Unsupported architecture for stack64.S"
++#endif
++
++#ifndef __APPLE__
+     .section .note.GNU-stack, "", @progbits
++#endif
+diff --git a/port/src/testmode.cpp b/port/src/testmode.cpp
+index eec43c7..27e1ab0 100644
+--- a/port/src/testmode.cpp
++++ b/port/src/testmode.cpp
+@@ -28,6 +28,14 @@
+ #include <windows.h>
+ #include <tlhelp32.h>
+ #define XG2_NOINLINE __declspec(noinline)
++#elif defined(__APPLE__)
++#include <dlfcn.h>
++#include <mach-o/dyld.h>
++#include <mach-o/ldsyms.h>
++#include <mach-o/loader.h>
++#include <sys/mman.h>
++#include <cstring>
++#define XG2_NOINLINE __attribute__((noinline))
+ #else
+ #include <sys/mman.h>
+ #include <cstring>
+@@ -225,11 +233,50 @@ uint64_t Fingerprint() {
+ #ifdef _WIN32
+         const uint8_t* m = (const uint8_t*)GetModuleHandleW(nullptr);
+         const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(m + ((const IMAGE_DOS_HEADER*)m)->e_lfanew);
+-        sImgLo = (uint32_t)(uintptr_t)m;
++        sImgLo = xg2_p32_encode(m);
+         sImgSpan = nt->OptionalHeader.SizeOfImage > kImgSpan ? nt->OptionalHeader.SizeOfImage : kImgSpan;
++#elif defined(__APPLE__)
++        const struct mach_header_64* mh = nullptr;
++        Dl_info info = {};
++        if (dladdr((const void*)&Fingerprint, &info) && info.dli_fbase) {
++            mh = (const struct mach_header_64*)info.dli_fbase;
++        } else {
++            for (uint32_t i = 0, c = _dyld_image_count(); i < c; i++) {
++                const auto* h = (const struct mach_header_64*)_dyld_get_image_header(i);
++                if (h && h->filetype == MH_EXECUTE) {
++                    mh = h;
++                    break;
++                }
++            }
++        }
++        sImgLo = mh ? xg2_p32_encode(mh) : 0x90000000u;
++        uint32_t size = 0;
++        if (mh && mh->magic == MH_MAGIC_64) {
++            uint64_t textVm = 0, maxEnd = 0;
++            bool haveText = false;
++            const uint8_t* cmdPtr = (const uint8_t*)(mh + 1);
++            for (uint32_t i = 0; i < mh->ncmds; i++) {
++                const auto* lc = (const struct load_command*)cmdPtr;
++                if (lc->cmd == LC_SEGMENT_64) {
++                    const auto* seg = (const struct segment_command_64*)cmdPtr;
++                    if (std::strncmp(seg->segname, "__TEXT", 16) == 0) {
++                        textVm = seg->vmaddr;
++                        haveText = true;
++                    }
++                    if (std::strncmp(seg->segname, "__PAGEZERO", 16) != 0 &&
++                        std::strncmp(seg->segname, "__LINKEDIT", 16) != 0 && seg->vmsize > 0) {
++                        const uint64_t end = seg->vmaddr + seg->vmsize;
++                        if (end > maxEnd) maxEnd = end;
++                    }
++                }
++                cmdPtr += lc->cmdsize;
++            }
++            if (haveText && maxEnd > textVm) size = (uint32_t)(maxEnd - textVm);
++        }
++        sImgSpan = size > kImgSpan ? size : kImgSpan;
+ #else
+         const uint32_t size = (uint32_t)(_end - __ehdr_start);
+-        sImgLo = (uint32_t)(uintptr_t)__ehdr_start;
++        sImgLo = xg2_p32_encode(__ehdr_start);
+         sImgSpan = size > kImgSpan ? size : kImgSpan;
+ #endif
+     }
+@@ -257,7 +304,7 @@ uint64_t Fingerprint() {
+ uint32_t AsN64(uint32_t w) {
+     for (unsigned i = 0; i < xg2_data_seg_count; i++) {
+         const XG2DataSeg& s = xg2_data_segs[i];
+-        const uint32_t pc = (uint32_t)(uintptr_t)s.pc;
++        const uint32_t pc = xg2_p32_encode(s.pc);
+         if (w - pc < s.end - s.start) return s.start + (w - pc);
+     }
+     return w;
+@@ -550,6 +597,9 @@ XG2_NOINLINE void xg2_test_scrub(void) {
+     uint8_t buf[24 * 1024];
+ #ifdef _WIN32
+     SecureZeroMemory(buf, sizeof buf);
++#elif defined(__APPLE__)
++    std::memset(buf, 0, sizeof buf);
++    __asm__ volatile("" : : "r"(buf) : "memory");
+ #else
+     explicit_bzero(buf, sizeof buf);  // (not removed by the optimiser, as SecureZeroMemory)
+ #endif
+diff --git a/port/src/ultra.cpp b/port/src/ultra.cpp
+index b130044..3cf75c7 100644
+--- a/port/src/ultra.cpp
++++ b/port/src/ultra.cpp
+@@ -40,6 +40,7 @@ static inline void timeBeginPeriod(unsigned) {}  // (Windows' coarse default tim
+ #include <algorithm>
+ #include <cmath>
+ #include <condition_variable>
++#include <csetjmp>
+ #include <cstdarg>
+ #include <cstdint>
+ #include <cstdio>
+@@ -80,7 +81,44 @@ struct OSThreadHead {  // the start of OSThread; the rest (CPU context) is unuse
+     u16 flags;
+     s32 id;
+ };
+-static_assert(sizeof(OSMesgQueue) == 24 && sizeof(OSThreadHead) == 24, "N64 layouts");
++static_assert(sizeof(OSMesg) == 4 && sizeof(OSMesgQueue) == 24 && sizeof(OSThreadHead) == 24, "N64 layouts");
++
++// Boundary helpers for game C <-> port/src/ultra.cpp calls: game C translation units pass native 64-bit pointers in
++// some files and 32-bit encoded s32/u32 addresses (or small integer OSMesg values) in others. On AArch64 Darwin,
++// valid 64-bit host pointers always have upper 32 bits != 0 and != 0xFFFFFFFF (__PAGEZERO covers [0, 4 GiB)).
++static inline void* xg2_p32_abi_ptr(const void* p) {
++#ifdef __aarch64__
++    uintptr_t u = (uintptr_t)p;
++#ifdef __clang__
++    __asm__("" : "+r"(u));
++#endif
++    const u32 hi = (u32)(u >> 32);
++    if (hi == 0u || hi == 0xFFFFFFFFu) {
++        const u32 w = (u32)u;
++        return w ? xg2_p32_decode(w) : nullptr;
++    }
++#endif
++    return (void*)p;
++}
++static inline u32 xg2_p32_abi_addr(uintptr_t u) {
++#ifdef __aarch64__
++#ifdef __clang__
++    __asm__("" : "+r"(u));
++#endif
++    const u32 hi = (u32)(u >> 32);
++    if (hi == 0u || hi == 0xFFFFFFFFu) return (u32)u;
++    return xg2_p32_encode((const void*)u);
++#else
++    return (u32)u;
++#endif
++}
++static inline OSMesg xg2_p32_abi_mesg(const void* m) {
++    const u32 w = xg2_p32_abi_addr((uintptr_t)m);
++    OSMesg out = nullptr;
++    std::memcpy(&out, &w, sizeof(w));
++    return out;
++}
++#define XG2_ABI_PTR(T, p) ((T)xg2_p32_abi_ptr((const void*)(p)))
+ #ifdef _WIN32
+ #define XG2_CTX_IP Rip
+ #define XG2_CTX_FP Rbp
+@@ -102,8 +140,9 @@ struct Thread {
+     uint64_t seq = 0;
+     bool hostStarted = false;
+     std::condition_variable cv;
+-    void* host = nullptr;    // the host thread, for preemption (Windows: its handle; Linux: posix.cpp's record)
++    void* host = nullptr;    // the host thread, for preemption (Windows: its handle; Linux/Darwin: posix.cpp's record)
+     bool suspended = false;  // preempted in game code: resume it instead of waking it
++    bool destroyed = false;  // terminated via osDestroyThread: wake any WaitTurn so fixed stack slot can be reclaimed
+     void* recvFrom = nullptr;  // diagnostics: the game code that last called osRecvMesg
+ };
+ 
+@@ -150,6 +189,17 @@ uintptr_t HostIp(void* h) {  // (paused)
+     ctx.ContextFlags = CONTEXT_CONTROL;
+     return GetThreadContext((HANDLE)h, &ctx) ? (uintptr_t)ctx.XG2_CTX_IP : 0;
+ }
++bool HostAbortTo(void* h, void (*landing)(void)) {
++    if (!h || !landing) return false;
++    CONTEXT ctx = {};
++    ctx.ContextFlags = CONTEXT_CONTROL;
++    if (!GetThreadContext((HANDLE)h, &ctx)) return false;
++    ctx.Rsp = ((ctx.Rsp - 128u) & ~0xFull) - 8u;
++    ctx.Rip = (DWORD64)(uintptr_t)landing;
++    if (!SetThreadContext((HANDLE)h, &ctx)) return false;
++    ResumeThread((HANDLE)h);
++    return true;
++}
+ #else
+ bool HostSuspend(void* h) {
+     return xg2_host_suspend(h);
+@@ -160,6 +210,9 @@ void HostResume(void* h) {
+ uintptr_t HostIp(void* h) {
+     return xg2_host_ip(h);
+ }
++bool HostAbortTo(void* h, void (*landing)(void)) {
++    return xg2_host_abort_to(h, landing);
++}
+ #endif
+ 
+ Thread* Pick() {
+@@ -296,7 +349,7 @@ void PrintStack(void*) {}  // (Windows only: on Linux, gdb -p)
+ #endif
+ 
+ bool InGameCode(uintptr_t eip) {
+-    return eip > xg2_game_code_lo() && eip < xg2_game_code_hi();
++    return eip >= xg2_game_code_lo() && eip < xg2_game_code_hi();
+ }
+ // While the running thread is held outside game code, this thread must call nothing that takes a C runtime lock:
+ // the held thread may own it (12-12, Deck freeze mid-load: on Windows getenv takes the environment lock, and the
+@@ -333,15 +386,23 @@ void TryPreempt() {
+         if (sPreemptStacks && sRefused % 600 == 0) PrintStack(h);  // where it is stuck (can deadlock if h holds a C runtime lock: opt-in)
+         HostResume(h);
+         if (sPreemptWatch && sRefused++ % 60 == 0) {
+-            std::fprintf(stderr, "[xg2] preempt refused: thread %d at %08X (%s); game code %p-%p\n",
+-                         cur->n64 ? cur->n64->id : -1, (unsigned)ip, xg2_symbol((void*)ip),
++            std::fprintf(stderr, "[xg2] preempt refused: thread %d at %p (%s); game code %p-%p\n",
++                         cur->n64 ? cur->n64->id : -1, (void*)ip, xg2_symbol((void*)ip),
+                          (void*)xg2_game_code_lo(), (void*)xg2_game_code_hi());
+         }
+     }
+ }
+ 
++thread_local std::jmp_buf tExitJmp;
++thread_local bool tHasExitJmp = false;
++
+ void WaitTurn(std::unique_lock<std::mutex>& lk, Thread* self) {
+-    self->cv.wait(lk, [&] { return gRunning == self; });
++    self->cv.wait(lk, [&] { return gRunning == self || self->destroyed; });
++    if (self->destroyed && tHasExitJmp) {
++        tHasExitJmp = false;
++        lk.unlock();
++        std::longjmp(tExitJmp, 1);
++    }
+     xg2_test_scrub();  // (test mode: the wait left the system's own values on this thread's stack)
+ }
+ 
+@@ -413,64 +474,133 @@ void HostThreadMain(Thread* t) {
+     HANDLE self = nullptr;
+     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self,
+                     THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0);
+-    t->host = self;
+     if (std::getenv("XG2_WBREAK")) {
+         HANDLE full = nullptr;
+         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &full, THREAD_ALL_ACCESS, FALSE, 0);
+         ArmWriteBreak(full);
+         CloseHandle(full);
+     }
++    void* hostHandle = self;
+ #else
+     if (TestOn()) {
+         std::fprintf(stderr, "[xg2] test mode: game thread %d on host stack %08X-%08X\n", t->n64 ? t->n64->id : -1,
+-                     (unsigned)tStackLo, (unsigned)tStackHi);
++                     xg2_p32_encode((const void*)tStackLo), xg2_p32_encode((const void*)tStackHi));
+     }
+-    t->host = xg2_host_self();
++    void* hostHandle = xg2_host_self();
+ #endif
++    bool cancelledBeforeEntry = false;
+     {
+         std::unique_lock<std::mutex> lk(gM);
++        t->host = hostHandle;
+         WaitTurn(lk, t);
++        if (t->destroyed) {
++            cancelledBeforeEntry = true;
++        }
+     }
+-    t->entry(t->arg);
+-    // a thread function that returns is finished
+-    std::unique_lock<std::mutex> lk(gM);
+-    t->st = Thread::Parked;
+-    Dispatch();
++    if (!cancelledBeforeEntry) {
++        if (setjmp(tExitJmp) == 0) {
++            tHasExitJmp = true;
++            t->entry(t->arg);
++        }
++        tHasExitJmp = false;
++    }
++    // a thread function that returns (or unwound from osDestroyThread) is finished
++    {
++        std::unique_lock<std::mutex> lk(gM);
++        t->host = nullptr;
++        t->st = Thread::Parked;
++        if (gRunning == t) Dispatch();
++    }
++#ifdef _WIN32
++    if (self) CloseHandle(self);
++#endif
++    tSelf = nullptr;
+ }
+ 
+ // The game keeps pointers into its stack in its globals (800AE674: D_8018F310 = a local array; arrays of them at
+ // 8016E2A0), in 4-byte slots (P32, docs/PORT_64BIT.md), so its stacks must lie below 4 GB, and for the test mode at
+ // the same addresses on every run. Windows places thread stacks high and differently every time, so each game
+ // thread runs on a stack of our own at a fixed address (0xA0000000 up, claimed at start-up by port/src/lowmem.cpp).
+-// The game threads are handed host threads from a pool in the order the game starts them (StartHost).
++// The game threads are handed host threads from a pool in the order the game starts them (StartHost), and finished or
++// destroyed threads release their fixed stack slot back to the pool.
+ extern "C" void* xg2_low_reserve(int which);              // port/src/lowmem.cpp
++extern "C" void* xg2_low_alloc_stack(size_t size);        // port/src/lowmem.cpp
+ const int kPool = 16;
+ const uint32_t kFixedStackSize = 0x100000u, kFixedStackGap = 0x10000u;  // (lowmem.cpp reserves kPool of these)
+-uint32_t FixedStackAt() {
+-    return (uint32_t)(uintptr_t)xg2_low_reserve(2);
++uint8_t* FixedStackBase() {
++    return (uint8_t*)xg2_low_reserve(2);
+ }
+ Thread* gPoolJob[kPool] = {};
+-int gPoolNext = 0;
++bool gPoolBusy[kPool] = {};
++bool gPoolSpawned = false;
+ std::mutex gPoolM;
+ std::condition_variable gPoolCv;
+ 
++struct OverflowSlot {
++    uint8_t* base = nullptr;
++    Thread* job = nullptr;
++    bool busy = false;
++};
++std::vector<OverflowSlot*> gOverflowSlots;  // guarded by gPoolM
++
++void PoolSlotLoop(int k) {
++    for (;;) {
++        Thread* t = nullptr;
++        {
++            std::unique_lock<std::mutex> lk(gPoolM);
++            gPoolCv.wait(lk, [k] { return gPoolJob[k] != nullptr; });
++            t = gPoolJob[k];
++        }
++        HostThreadMain(t);
++        {
++            std::lock_guard<std::mutex> lk(gPoolM);
++            gPoolJob[k] = nullptr;
++            gPoolBusy[k] = false;
++        }
++    }
++}
++
++void OverflowSlotLoop(OverflowSlot* slot) {
++    for (;;) {
++        Thread* t = nullptr;
++        {
++            std::unique_lock<std::mutex> lk(gPoolM);
++            gPoolCv.wait(lk, [slot] { return slot->job != nullptr; });
++            t = slot->job;
++        }
++        HostThreadMain(t);
++        {
++            std::lock_guard<std::mutex> lk(gPoolM);
++            slot->job = nullptr;
++            slot->busy = false;
++        }
++    }
++}
++
+ #ifdef _WIN32
+ extern "C" LONG xg2_crash_filter(EXCEPTION_POINTERS* ep);  // port/src/crash.cpp
+-extern "C" void xg2_call_on_stack(void* arg, void(__stdcall* fn)(Thread*), void* sp);
+-void __stdcall FixedStackEntry(Thread* t) {
++extern "C" void xg2_call_on_stack(void* arg, void(__stdcall* fn)(void*), void* sp);
++void __stdcall FixedStackEntry(void* slotPtr) {
+     __try {  // the thread's own top-level handler (with the crash report) is on the stack left behind
+-        HostThreadMain(t);
++        PoolSlotLoop((int)(intptr_t)slotPtr);
++    } __except (xg2_crash_filter(GetExceptionInformation())) {
++        TerminateProcess(GetCurrentProcess(), 3);
++    }
++    for (;;) Sleep(INFINITE);
++}
++void __stdcall OverflowStackEntry(void* slotPtr) {
++    __try {
++        OverflowSlotLoop((OverflowSlot*)slotPtr);
+     } __except (xg2_crash_filter(GetExceptionInformation())) {
+         TerminateProcess(GetCurrentProcess(), 3);
+     }
+     for (;;) Sleep(INFINITE);
+ }
+ 
+-void RunOnFixedStack(int k, Thread* t) {
++void RunOnStackMemory(uint8_t* base, void* arg, void(__stdcall* entryFn)(void*), int label) {
+     // (the gap below each stack stays reserved with no access: an overflow crashes instead of running into the next)
+-    uint8_t* base = (uint8_t*)(uintptr_t)(FixedStackAt() + k * (kFixedStackSize + kFixedStackGap));
+     if (!VirtualAlloc(base + kFixedStackGap, kFixedStackSize, MEM_COMMIT, PAGE_READWRITE)) {
+-        std::fprintf(stderr, "[xg2] out of memory for game thread %d's stack (error %lu)\n", k, GetLastError());
++        std::fprintf(stderr, "[xg2] out of memory for game thread %d's stack (error %lu)\n", label, GetLastError());
+         std::abort();
+     }
+     uint8_t* top = base + kFixedStackGap + kFixedStackSize;
+@@ -479,51 +609,88 @@ void RunOnFixedStack(int k, Thread* t) {
+     *(void**)((uint8_t*)tib + 0x1478) = base;  // TEB64 DeallocationStack
+     tib->StackLimit = base + kFixedStackGap;
+     tib->StackBase = top;
+-    xg2_call_on_stack(t, FixedStackEntry, top - 64);  // port/src/stack64.asm; does not return
++    xg2_call_on_stack(arg, entryFn, top - 64);  // port/src/stack64.asm; does not return
+ }
+ #else
+-extern "C" void xg2_call_on_stack(void* arg, void (*fn)(Thread*), void* sp);
+-void FixedStackEntry(Thread* t) {  // (a crash on this stack: posix.cpp's signal handler, on its own stack)
+-    HostThreadMain(t);
++extern "C" void xg2_call_on_stack(void* arg, void (*fn)(void*), void* sp);
++void FixedStackEntry(void* slotPtr) {  // (a crash on this stack: posix.cpp's signal handler, on its own stack)
++    PoolSlotLoop((int)(intptr_t)slotPtr);
++    for (;;) pause();
++}
++void OverflowStackEntry(void* slotPtr) {
++    OverflowSlotLoop((OverflowSlot*)slotPtr);
+     for (;;) pause();
+ }
+ 
+-void RunOnFixedStack(int k, Thread* t) {
++void RunOnStackMemory(uint8_t* base, void* arg, void (*entryFn)(void*), int label) {
+     // (the gap below each stack stays reserved with no access: an overflow crashes instead of running into the next)
+-    uint8_t* base = (uint8_t*)(uintptr_t)(FixedStackAt() + k * (kFixedStackSize + kFixedStackGap));
+     if (mprotect(base + kFixedStackGap, kFixedStackSize, PROT_READ | PROT_WRITE) != 0) {
+-        std::fprintf(stderr, "[xg2] out of memory for game thread %d's stack (error %d)\n", k, errno);
++        std::fprintf(stderr, "[xg2] out of memory for game thread %d's stack (error %d)\n", label, errno);
+         std::abort();
+     }
+     uint8_t* top = base + kFixedStackGap + kFixedStackSize;
+     tStackLo = (uintptr_t)(base + kFixedStackGap);
+     tStackHi = (uintptr_t)top;
+     xg2_crash_stack_for_thread();
+-    xg2_call_on_stack(t, FixedStackEntry, top - 64);  // port/src/stack64.S; does not return
++    xg2_call_on_stack(arg, entryFn, top - 64);  // port/src/stack64.S; does not return
+ }
+ #endif
+ 
+ void PoolMain(int k) {
+-    Thread* t;
+     {
+         std::unique_lock<std::mutex> lk(gPoolM);
+         gPoolCv.wait(lk, [k] { return gPoolJob[k] != nullptr; });
+-        t = gPoolJob[k];
+     }
+-    RunOnFixedStack(k, t);
++    uint8_t* base = FixedStackBase() + (size_t)k * (kFixedStackSize + kFixedStackGap);
++    RunOnStackMemory(base, (void*)(intptr_t)k, FixedStackEntry, k);
+ }
++
++void EnsurePoolSpawnedLocked() {
++    if (gPoolSpawned) return;
++    gPoolSpawned = true;
++    for (int k = 0; k < kPool; k++) std::thread(PoolMain, k).detach();
++}
++
+ void StartHost(Thread* th) {
++    OverflowSlot* newSlot = nullptr;
++    int overflowIdx = kPool;
+     {
+         std::lock_guard<std::mutex> lk(gPoolM);
+-        if (gPoolNext < kPool) {
+-            gPoolJob[gPoolNext++] = th;
+-            gPoolCv.notify_all();
+-            return;
++        EnsurePoolSpawnedLocked();
++        for (int k = 0; k < kPool; k++) {
++            if (!gPoolBusy[k]) {
++                gPoolBusy[k] = true;
++                gPoolJob[k] = th;
++                gPoolCv.notify_all();
++                return;
++            }
++        }
++        for (OverflowSlot* slot : gOverflowSlots) {
++            if (!slot->busy) {
++                slot->busy = true;
++                slot->job = th;
++                gPoolCv.notify_all();
++                return;
++            }
+         }
++        // More than kPool game threads simultaneously active: allocate a reusable stack inside the 32-bit encodable arena
++        // — never fall back to an OS pthread stack whose address cannot be encoded in 32-bit P32 slots.
++        const size_t totalBytes = (size_t)kFixedStackSize + (size_t)kFixedStackGap;
++        uint8_t* overflowBase = (uint8_t*)xg2_low_alloc_stack(totalBytes);
++        if (!overflowBase || xg2_p32_decode(xg2_p32_encode(overflowBase)) != overflowBase) {
++            std::fprintf(stderr, "[xg2] fatal: >%d simultaneous game threads and no encodable 32-bit arena stack space left\n",
++                         kPool);
++            std::abort();
++        }
++        newSlot = new OverflowSlot{ overflowBase, th, true };
++        overflowIdx = kPool + (int)gOverflowSlots.size();
++        gOverflowSlots.push_back(newSlot);
+     }
+-    std::fprintf(stderr, "[xg2] more than %d game threads: this one runs on a system stack, which may lie above 4 GB\n",
+-                 kPool);
+-    std::thread(HostThreadMain, th).detach();
++    std::fprintf(stderr, "[xg2] note: >%d simultaneous game threads; allocated reusable arena stack #%d at %p (0x%08X)\n",
++                 kPool, overflowIdx, (void*)newSlot->base, xg2_p32_encode(newSlot->base));
++    std::thread([newSlot, overflowIdx] {
++        RunOnStackMemory(newSlot->base, newSlot, OverflowStackEntry, overflowIdx);
++    }).detach();
+ }
+ 
+ // ---------------------------------------------------------------- video retrace (60 Hz)
+@@ -540,6 +707,7 @@ std::atomic<u32> gRetraces{ 0 };
+ // pointer at 800E46B0 points to
+ std::atomic<u32> gGfxTasks{ 0 }, gAudioTasks{ 0 };
+ extern "C" unsigned int xg2_pc_to_n64(const void* p);
++std::string WhereIs(uintptr_t eip);
+ 
+ void WatchPrint() {
+     static const char* spec = std::getenv("XG2_WATCH");
+@@ -609,10 +777,17 @@ void WatchPrint() {
+     static int sTick = 0;
+     if (std::getenv("XG2_STACKS") && gRunning && gRunning->host && !gRunning->suspended && ++sTick % 5 == 0) {
+         void* h = gRunning->host;
++        const int id = gRunning->n64 ? gRunning->n64->id : -1;
+         if (HostSuspend(h)) {
+-            std::fprintf(stderr, "[xg2] running thread %d:\n", gRunning->n64 ? gRunning->n64->id : -1);
++#ifdef _WIN32
++            std::fprintf(stderr, "[xg2] running thread %d:\n", id);
+             PrintStack(h);
+             HostResume(h);
++#else
++            const uintptr_t ip = HostIp(h);
++            HostResume(h);  // resume BEFORE formatting or acquiring stderr's lock to prevent self-deadlock
++            std::fprintf(stderr, "[xg2] running thread %d: %s\n", id, WhereIs(ip).c_str());
++#endif
+         }
+     }
+ }
+@@ -632,14 +807,14 @@ extern "C" long long xg2_retrace_time_ns(unsigned n) {  // high frame rate (port
+ // controllers, loading a file) is not game code, and a long computation changes memory: neither is a loop. Should a
+ // thread run for 2 s without either, the retrace is forced anyway and the log says so (such a run may not repeat).
+ // Recording (and XG2_TEST_PACED) also waits for each retrace's real time.
+-uint32_t SampleEip(Thread* t) {  // where a running thread is (0 if unknown)
++uintptr_t SampleEip(Thread* t) {  // where a running thread is (0 if unknown)
+     if (!t || !t->host) return 0;
+     if (!HostSuspend(t->host)) return 0;
+     const uintptr_t ip = HostIp(t->host);
+     HostResume(t->host);
+-    return (uint32_t)ip;
++    return ip;
+ }
+-std::string WhereIs(uint32_t eip) {  // game function + offset, else the host symbol (call with the thread running)
++std::string WhereIs(uintptr_t eip) {  // game function + offset, else the host symbol (call with the thread running)
+     u32 best = 0;
+     uintptr_t bestPc = 0;
+     for (unsigned i = 0; i < xg2_data_func_count; i++) {
+@@ -653,11 +828,29 @@ std::string WhereIs(uint32_t eip) {  // game function + offset, else the host sy
+     if (InGameCode(eip) && best)
+         std::snprintf(where, sizeof where, "func_%08X+0x%X", best, (unsigned)(eip - bestPc));
+     else
+-        std::snprintf(where, sizeof where, "%s (%08X)", xg2_symbol((void*)(uintptr_t)eip), eip);
++        std::snprintf(where, sizeof where, "%s (%p)", xg2_symbol((void*)eip), (void*)eip);
+     return where;
+ }
+ extern "C" uint64_t xg2_test_ram_hash(void);
+ 
++// Sample the running thread for TestTimer's spin detector: if the thread stopped inside decompiled game code
++// (__xg2_text, where it holds zero host OS/CRT locks), compute xg2_test_ram_hash() while the thread is still
++// suspended so the fingerprint reflects a single coherent instant before resuming it.
++bool SampleGameSpin(Thread* t, uintptr_t* outEip, uint64_t* outHash) {
++    *outEip = 0;
++    *outHash = 0;
++    if (!t || !t->host || t->suspended) return false;
++    if (!HostSuspend(t->host)) return false;
++    const uintptr_t ip = HostIp(t->host);
++    *outEip = ip;
++    const bool inGame = InGameCode(ip);
++    if (inGame) {
++        *outHash = xg2_test_ram_hash();
++    }
++    HostResume(t->host);
++    return inGame;
++}
++
+ void TestTimer() {
+     timeBeginPeriod(1);
+     const bool paced = xg2_test_mode() == 2;
+@@ -668,7 +861,7 @@ void TestTimer() {
+     for (;;) {
+         next += kViPeriodNs;
+         bool forced = false, hard = false;
+-        uint32_t eip = 0;
++        uintptr_t eip = 0;
+         u32 n;
+         {
+             std::unique_lock<std::mutex> lk(gM);
+@@ -684,9 +877,8 @@ void TestTimer() {
+                         sameSince = 0;
+                     }
+                     if (!gTestGfxWait && now - since > spinNs) {
+-                        eip = SampleEip(gRunning);
+-                        if (InGameCode(eip)) {
+-                            const uint64_t h = xg2_test_ram_hash();
++                        uint64_t h = 0;
++                        if (SampleGameSpin(gRunning, &eip, &h)) {
+                             if (!sameSince || h != sameHash) {
+                                 sameHash = h;
+                                 sameSince = now;
+@@ -772,23 +964,23 @@ void FreezeReport(const char* what, bool mainStuck) {
+                                         kSt[t->st]);
+         }
+         RawLog("[xg2] game threads (id, priority, Stopped/Ready/running/Waiting/Parked):%s\n", th);
+-    }
+-    Thread* r = gRunning;
+-    if (r && r->host && !r->suspended && HostSuspend(r->host)) {
+-        const uintptr_t ip = HostIp(r->host);
+-        HostResume(r->host);  // (let go before naming the place: that may take locks the thread holds)
+-        RawLog("[xg2] running: game thread %d at %p\n", r->n64 ? r->n64->id : -1, (void*)ip);
+-        RawLog("[xg2]   which is %s\n", WhereIs((uint32_t)ip).c_str());
++        Thread* r = gRunning;
++        if (r && r->host && !r->suspended && HostSuspend(r->host)) {
++            const uintptr_t ip = HostIp(r->host);
++            HostResume(r->host);  // (let go before naming the place: that may take locks the thread holds)
++            RawLog("[xg2] running: game thread %d at %p\n", r->n64 ? r->n64->id : -1, (void*)ip);
++            RawLog("[xg2]   which is %s\n", WhereIs(ip).c_str());
+ #ifdef _WIN32
+-        if (!r->suspended && HostSuspend(r->host)) {  // its call stack (last: the stack walk itself takes locks)
+-            PrintStack(r->host);
+-            HostResume(r->host);
+-        }
++            if (!r->suspended && HostSuspend(r->host)) {  // its call stack (last: the stack walk itself takes locks)
++                PrintStack(r->host);
++                HostResume(r->host);
++            }
+ #endif
+-    } else {
+-        RawLog("[xg2] no game thread is running (all wait)\n");
++        } else {
++            RawLog("[xg2] no game thread is running (all wait)\n");
++        }
++        lk.unlock();
+     }
+-    if (lk.owns_lock()) lk.unlock();
+ #ifdef _WIN32
+     if (mainStuck && xg2_main_thread && SuspendThread((HANDLE)xg2_main_thread) != (DWORD)-1) {
+         // (the message: 0x112 WM_SYSCOMMAND with 0xF010 move / 0xF000 size is the window being dragged or
+@@ -1019,23 +1211,60 @@ extern "C" {
+ 
+ // test mode: the game's host threads, created first thing at start-up (see StartHost)
+ void xg2_test_prestart(void) {
+-    for (int k = 0; k < kPool; k++) std::thread(PoolMain, k).detach();
++    std::lock_guard<std::mutex> lk(gPoolM);
++    EnsurePoolSpawnedLocked();
+ }
+ 
+ // test mode: the addresses of those stacks (the fingerprint leaves out pointers into them: testmode.cpp)
+ void xg2_test_stack_range(unsigned* lo, unsigned* hi) {
+-    *lo = FixedStackAt();
+-    *hi = FixedStackAt() + kPool * (kFixedStackSize + kFixedStackGap);
++    *lo = xg2_p32_encode(FixedStackBase());
++    *hi = *lo + kPool * (kFixedStackSize + kFixedStackGap);
+ }
+ 
+ // ================================================================ threads and messages
+-void func_8007BD08(OSThreadHead* P32 t, s32 id, void (* P32 entry)(void*), void* P32 arg, void* P32 sp, s32 pri) {  // osCreateThread
++[[noreturn]] void xg2_destroyed_thread_landing(void) {
++    if (tHasExitJmp) {
++        tHasExitJmp = false;
++        std::longjmp(tExitJmp, 1);
++    }
++    for (;;) {
++#ifdef _WIN32
++        Sleep(INFINITE);
++#else
++        pause();
++#endif
++    }
++}
++
++static void RetireOtherThreadLocked(Thread* th) {
++    th->st = Thread::Parked;
++    th->destroyed = true;
++    for (auto* waits : { &gRecvWait, &gSendWait }) {
++        for (auto& [q, d] : *waits) d.erase(std::remove(d.begin(), d.end(), th), d.end());
++    }
++    if (th->suspended) {
++        // Only clear suspended/host and resume if PC redirection to xg2_destroyed_thread_landing succeeded;
++        // if kernel state update fails, leave the destroyed thread suspended so it can never re-enter game code.
++        if (th->host && HostAbortTo(th->host, xg2_destroyed_thread_landing)) {
++            th->suspended = false;
++            th->host = nullptr;
++        }
++    } else {
++        th->cv.notify_all();
++    }
++}
++
++void func_8007BD08(OSThreadHead* t_in, s32 id, void (*entry_in)(void*), void* arg_in, void* sp_in, s32 pri) {  // osCreateThread
++    OSThreadHead* t = XG2_ABI_PTR(OSThreadHead*, t_in);
++    auto entry = XG2_ABI_PTR(void (*)(void*), entry_in);
++    void* arg = XG2_ABI_PTR(void*, arg_in);
++    (void)sp_in;
+     std::unique_lock<std::mutex> lk(gM);
+     Thread*& th = gThreads[t];
+-    // a struct used again after osDestroyThread: its old host thread stays parked for good, so the new N64
+-    // thread needs a Thread (and host thread) of its own
++    // a struct used again after osDestroyThread: mark the old Thread destroyed so any parked/waiting/suspended host
++    // thread releases its fixed stack slot, and create a fresh Thread record for the new N64 thread
+     if (th && th->hostStarted) {
+-        th->st = Thread::Parked;
++        RetireOtherThreadLocked(th);
+         if (th == gRunning) gRunning = nullptr;
+         th = nullptr;
+     }
+@@ -1045,13 +1274,15 @@ void func_8007BD08(OSThreadHead* P32 t, s32 id, void (* P32 entry)(void*), void*
+     th->arg = arg;
+     th->pri = pri;
+     th->st = Thread::Stopped;
++    th->destroyed = false;
+     std::memset(t, 0, sizeof(*t));
+     t->id = id;
+     t->priority = pri;
+     t->state = 1;  // OS_STATE_STOPPED
+ }
+ 
+-void func_8007D0E8(OSThreadHead* P32 t) {  // osStartThread
++void func_8007D0E8(OSThreadHead* t_in) {  // osStartThread
++    OSThreadHead* t = XG2_ABI_PTR(OSThreadHead*, t_in);
+     std::unique_lock<std::mutex> lk(gM);
+     Thread* th = gThreads[t];
+     if (!th || th->st != Thread::Stopped) return;
+@@ -1064,21 +1295,39 @@ void func_8007D0E8(OSThreadHead* P32 t) {  // osStartThread
+     MaybeYield(lk);
+ }
+ 
+-void func_8007C848(OSThreadHead* P32 t) {  // osDestroyThread
+-    std::unique_lock<std::mutex> lk(gM);
+-    Thread* th = t ? gThreads[t] : tSelf;
+-    if (!th) return;
+-    th->st = Thread::Parked;
+-    for (auto* waits : {&gRecvWait, &gSendWait})
+-        for (auto& [q, d] : *waits) d.erase(std::remove(d.begin(), d.end(), th), d.end());
+-    if (th == tSelf) {
+-        Dispatch();
+-        for (;;) th->cv.wait(lk);
++void func_8007C848(OSThreadHead* t_in) {  // osDestroyThread
++    OSThreadHead* t = XG2_ABI_PTR(OSThreadHead*, t_in);
++    bool selfDestroy = false;
++    {
++        std::unique_lock<std::mutex> lk(gM);
++        Thread* th = t ? gThreads[t] : tSelf;
++        if (!th) return;
++        if (th == tSelf) {
++            th->st = Thread::Parked;
++            th->destroyed = true;
++            for (auto* waits : { &gRecvWait, &gSendWait }) {
++                for (auto& [q, d] : *waits) d.erase(std::remove(d.begin(), d.end(), th), d.end());
++            }
++            th->host = nullptr;
++            Dispatch();
++            selfDestroy = true;
++        } else {
++            RetireOtherThreadLocked(th);
++            if (th == gRunning) Dispatch();
++        }
++    }
++    if (selfDestroy) {
++        if (tHasExitJmp) {
++            tHasExitJmp = false;
++            std::longjmp(tExitJmp, 1);
++        }
++        std::unique_lock<std::mutex> lk(gM);
++        for (;;) tSelf->cv.wait(lk);
+     }
+-    if (th == gRunning) Dispatch();
+ }
+ 
+-void func_8007D008(OSThreadHead* P32 t, s32 pri) {  // osSetThreadPri
++void func_8007D008(OSThreadHead* t_in, s32 pri) {  // osSetThreadPri
++    OSThreadHead* t = XG2_ABI_PTR(OSThreadHead*, t_in);
+     std::unique_lock<std::mutex> lk(gM);
+     Thread* th = t ? gThreads[t] : tSelf;
+     if (!th) return;
+@@ -1092,7 +1341,9 @@ void func_8007D008(OSThreadHead* P32 t, s32 pri) {  // osSetThreadPri
+     MaybeYield(lk);
+ }
+ 
+-void func_8007BCD8(OSMesgQueue* P32 mq, OSMesg* P32 buf, s32 count) {  // osCreateMesgQueue
++void func_8007BCD8(OSMesgQueue* mq_in, OSMesg* buf_in, s32 count) {  // osCreateMesgQueue
++    OSMesgQueue* mq = XG2_ABI_PTR(OSMesgQueue*, mq_in);
++    OSMesg* buf = XG2_ABI_PTR(OSMesg*, buf_in);
+     std::unique_lock<std::mutex> lk(gM);
+     mq->mtqueue = mq->fullqueue = nullptr;
+     mq->validCount = 0;
+@@ -1103,12 +1354,26 @@ void func_8007BCD8(OSMesgQueue* P32 mq, OSMesg* P32 buf, s32 count) {  // osCrea
+     gSendWait[mq].clear();
+ }
+ 
+-s32 func_8007CE48(OSMesgQueue* P32 mq, OSMesg msg, s32 flag) {  // osSendMesg
++extern u8 D_801786C0[];  // end-of-tick reply sent every 60 Hz frame by func_800602A0 (800602A0.c:168)
++#ifndef _WIN32
++__attribute__((weak)) void xg2_bridge_on_game_tick(void) {}
++#else
++static inline void xg2_bridge_on_game_tick(void) {}
++#endif
++
++s32 func_8007CE48(OSMesgQueue* mq_in, void* msg_in, s32 flag) {  // osSendMesg
++    OSMesgQueue* mq = XG2_ABI_PTR(OSMesgQueue*, mq_in);
++    const OSMesg msg = xg2_p32_abi_mesg(msg_in);
++    if (!TestOn() && XG2_ABI_PTR(const void*, msg_in) == (const void*)D_801786C0) {
++        xg2_bridge_on_game_tick();
++    }
+     std::unique_lock<std::mutex> lk(gM);
+     return SendLocked(lk, mq, msg, flag);
+ }
+ 
+-s32 func_8007CD08(OSMesgQueue* P32 mq, OSMesg* P32 msg, s32 flag) {  // osRecvMesg
++s32 func_8007CD08(OSMesgQueue* mq_in, OSMesg* msg_out, s32 flag) {  // osRecvMesg
++    OSMesgQueue* mq = XG2_ABI_PTR(OSMesgQueue*, mq_in);
++    OSMesg* msg = XG2_ABI_PTR(OSMesg*, msg_out);
+     if (tSelf) tSelf->recvFrom = _ReturnAddress();
+     std::unique_lock<std::mutex> lk(gM);
+     while (mq->validCount == 0) {
+@@ -1116,7 +1381,10 @@ s32 func_8007CD08(OSMesgQueue* P32 mq, OSMesg* P32 msg, s32 flag) {  // osRecvMe
+         gRecvWait[mq].push_back(tSelf);
+         Block(lk, Thread::Waiting);
+     }
+-    if (msg) *msg = mq->msg[mq->first];
++    if (msg) {
++        const OSMesg val = mq->msg[mq->first];
++        std::memcpy(msg, &val, sizeof(OSMesg));
++    }
+     mq->first = (mq->first + 1) % mq->msgCount;
+     mq->validCount--;
+     WakeOne(gSendWait[mq]);
+@@ -1124,7 +1392,9 @@ s32 func_8007CD08(OSMesgQueue* P32 mq, OSMesg* P32 msg, s32 flag) {  // osRecvMe
+     return 0;
+ }
+ 
+-void func_8007CF98(s32 ev, OSMesgQueue* P32 mq, OSMesg msg) {  // osSetEventMesg
++void func_8007CF98(s32 ev, OSMesgQueue* mq_in, void* msg_in) {  // osSetEventMesg
++    OSMesgQueue* mq = XG2_ABI_PTR(OSMesgQueue*, mq_in);
++    const OSMesg msg = xg2_p32_abi_mesg(msg_in);
+     std::unique_lock<std::mutex> lk(gM);
+     if (ev >= 0 && ev < OS_NUM_EVENTS) gEvents[ev] = { mq, msg };
+ }
+@@ -1147,29 +1417,32 @@ void func_8007C9E8(void) {  // osInitialize
+ }
+ 
+ // ================================================================ caches and addresses (nothing to do on PC)
+-void func_8007BA98(void* P32 p, s32 n) {}  // osInvalDCache
+-void func_8007BB48(void* P32 p, s32 n) {}  // osInvalICache
+-void func_8007BC28(void* P32 p, s32 n) {}  // osWritebackDCache
+-void func_8007BCA8(void) {}            // osWritebackDCacheAll
+-u32 func_8007D688(void* P32 p) {           // osVirtualToPhysical: addresses stay host addresses
+-    return (u32)(uintptr_t)p;
++void func_8007BA98(void* p, s32 n) { (void)p; (void)n; }  // osInvalDCache
++void func_8007BB48(void* p, s32 n) { (void)p; (void)n; }  // osInvalICache
++void func_8007BC28(void* p, s32 n) { (void)p; (void)n; }  // osWritebackDCache
++void func_8007BCA8(void) {}                               // osWritebackDCacheAll
++u32 func_8007D688(void* p) {                              // osVirtualToPhysical: addresses stay 32-bit encoded host addresses
++    return xg2_p32_abi_addr((uintptr_t)p);
+ }
+ 
+ // ================================================================ video
+ void func_80086DD8(s32 pri) {  // osCreateViManager
++    (void)pri;
+     bool expected = false;
+     if (gViRunning.compare_exchange_strong(expected, true)) std::thread(ViTimer).detach();
+ }
+-void func_800872A8(OSMesgQueue* P32 mq, OSMesg msg, u32 every) {  // osViSetEvent
++void func_800872A8(OSMesgQueue* mq_in, void* msg_in, u32 every) {  // osViSetEvent
++    OSMesgQueue* mq = XG2_ABI_PTR(OSMesgQueue*, mq_in);
++    const OSMesg msg = xg2_p32_abi_mesg(msg_in);
+     std::unique_lock<std::mutex> lk(gM);
+     gViEvent = { mq, msg, every };
+ }
+-void func_80087318(void* P32 mode) {}         // osViSetMode
+-void func_80087388(u32 features) {}       // osViSetSpecialFeatures
+-void func_80087548(f32 x) {}              // osViSetXScale
+-void func_80087678(f32 y) {}              // osViSetYScale
+-void func_800876D8(void* P32 fb) {}           // osViSwapBuffer (the renderer presents frames itself)
+-void func_80087A88(s32 black) {}          // osViBlack (s32, not u8: see PakCompany)
++void func_80087318(void* mode) { (void)mode; }            // osViSetMode
++void func_80087388(u32 features) { (void)features; }      // osViSetSpecialFeatures
++void func_80087548(f32 x) { (void)x; }                    // osViSetXScale
++void func_80087678(f32 y) { (void)y; }                    // osViSetYScale
++void func_800876D8(void* fb) { (void)fb; }                // osViSwapBuffer (the renderer presents frames itself)
++void func_80087A88(s32 black) { (void)black; }            // osViBlack (s32, not u8: see PakCompany)
+ 
+ // ================================================================ RSP tasks
+ // A graphics task's display list is drawn by libultraship on the main thread (the window's thread); the
+@@ -1179,7 +1452,7 @@ static std::mutex gGfxM;
+ static std::condition_variable gGfxCv;
+ static void* gGfxDl = nullptr;
+ static bool gGfxDone = false;
+-static u32* P32 gGfxTask = nullptr;     // the graphics task being drawn (the game's: as the game passes it)
++static u32* gGfxTask = nullptr;         // the graphics task being drawn (canonical 64-bit host pointer)
+ static bool gGfxYielded = false;        // ... "yielded" to an audio task (it keeps drawing)
+ static bool gGfxPendingDone = false;    // ... finished while yielded
+ void xg2_interp_submit(void);  // port/src/interp.cpp (this is inside extern "C")
+@@ -1189,12 +1462,13 @@ u32 xg2_gfx_stamp(void) {      // high frame rate (port/src/main.cpp): the frame
+     return gGfxStamp;
+ }
+ 
+-void func_80086A44(void* P32 task) {}  // osSpTaskLoad
+-void func_80086BD4(u32* P32 task) {    // osSpTaskStartGo: OSTask {type, ..., data_ptr at word 12, ...}
++void func_80086A44(void* task) { (void)task; }  // osSpTaskLoad
++void func_80086BD4(u32* task_in) {              // osSpTaskStartGo: OSTask {type, ..., data_ptr at word 12, ...}
++    u32* task = XG2_ABI_PTR(u32*, task_in);
+     if (task && task[0] == 2) {  // M_AUDTASK: run its command list now (data_ptr, data_size in bytes)
+         gAudioTasks++;
+         extern void xg2_audio_run_task(const void* list, s32 count);
+-        if (task[12]) xg2_audio_run_task((const void*)(uintptr_t)task[12], (s32)(task[13] / 8));
++        if (task[12]) xg2_audio_run_task(xg2_p32_decode(task[12]), (s32)(task[13] / 8));
+     }
+     if (task && task[0] == 1 && task[12] != 0) {  // M_GFXTASK
+         gGfxTasks++;
+@@ -1209,7 +1483,7 @@ void func_80086BD4(u32* P32 task) {    // osSpTaskStartGo: OSTask {type, ..., da
+                     u32 op = c[0] >> 24;
+                     if (op == 0xDF) return;
+                     if (op != 0xDE) continue;
+-                    u32 t = xg2_pc_to_n64((void*)(uintptr_t)c[1]);
++                    u32 t = xg2_pc_to_n64(xg2_p32_decode(c[1]));
+                     // by now the game has set up the next frame (S, E): its sub-list area is the other buffer's
+                     if (t >= S && t < S + 0x1F540 - 0x10DE0) {
+                         std::fprintf(stderr, "[xg2] stale call: frame %u, DE at %08X -> %08X (next frame's sub-lists from %08X):\n",
+@@ -1222,7 +1496,7 @@ void func_80086BD4(u32* P32 task) {    // osSpTaskStartGo: OSTask {type, ..., da
+                     if ((c[0] >> 16) & 1) return;  // branch
+                 }
+             };
+-            walk((const u32*)(uintptr_t)task[12], 0);
++            walk((const u32*)xg2_p32_decode(task[12]), 0);
+         }
+         // developer aid: XG2_DL_LOG=1 writes one line per frame to dl_log.txt: every display-list call target
+         // (as the game wrote it, segment or N64 address), to find models that drop out or pop in for a frame
+@@ -1234,14 +1508,14 @@ void func_80086BD4(u32* P32 task) {    // osSpTaskStartGo: OSTask {type, ..., da
+                     u32 op = c[0] >> 24;
+                     if (op == 0xDF) return;
+                     if (op != 0xDE) continue;
+-                    u32 t = xg2_pc_to_n64((void*)(uintptr_t)c[1]);
++                    u32 t = xg2_pc_to_n64(xg2_p32_decode(c[1]));
+                     std::fprintf(sDlLog, " %08X", t ? t : c[1]);
+                     if (depth < 8 && t >= 0x80000000 && t < 0x80800000 && xg2_n64_to_pc(t))
+                         walk((const u32*)xg2_n64_to_pc(t), depth + 1);
+                     if ((c[0] >> 16) & 1) return;  // branch
+                 }
+             };
+-            walk((const u32*)(uintptr_t)task[12], 0);
++            walk((const u32*)xg2_p32_decode(task[12]), 0);
+             std::fprintf(sDlLog, "\n");
+             std::fflush(sDlLog);
+         }
+@@ -1252,7 +1526,7 @@ void func_80086BD4(u32* P32 task) {    // osSpTaskStartGo: OSTask {type, ..., da
+                 xg2_interp_submit();
+                 gGfxStamp = gRetraces.load();
+                 gGfxYielded = gGfxPendingDone = false;
+-                gGfxDl = (void*)(uintptr_t)task[12];
++                gGfxDl = xg2_p32_decode(task[12]);
+                 gGfxDone = false;
+                 gTestGfxWait = true;
+                 gGfxCv.notify_all();
+@@ -1286,7 +1560,7 @@ void func_80086BD4(u32* P32 task) {    // osSpTaskStartGo: OSTask {type, ..., da
+         xg2_interp_submit();  // the matrix tags written so far belong to this frame (port/src/interp.cpp)
+         gGfxStamp = gRetraces.load();  // ... and its game time: the retraces so far
+         gGfxYielded = gGfxPendingDone = false;
+-        gGfxDl = (void*)(uintptr_t)task[12];
++        gGfxDl = xg2_p32_decode(task[12]);
+         gGfxDone = false;
+         gGfxCv.notify_all();
+         return;
+@@ -1333,18 +1607,25 @@ void func_80086D28(void) {  // osSpTaskYield: a frame still being drawn "yields"
+     }
+     if (post) PostEvent(OS_EVENT_SP);
+ }
+-u32 func_80086D48(void* P32 task) {  // osSpTaskYielded
++u32 func_80086D48(void* task_in) {  // osSpTaskYielded
++    const u32* task = XG2_ABI_PTR(const u32*, task_in);
+     std::lock_guard<std::mutex> lk(gGfxM);
+     return task != nullptr && task == gGfxTask && gGfxYielded;
+ }
+ 
+ // ================================================================ cartridge (PI): reads come from the player's ROM
+-void func_8008CF18(s32 pri, OSMesgQueue* P32 cmdQ, OSMesg* P32 cmdBuf, s32 n) {}  // osCreatePiManager
+-s32 func_8008E518(void* P32 mb, s32 pri, s32 dir, u32 devAddr, void* P32 vAddr, u32 n, OSMesgQueue* P32 mq) {  // osPiStartDma
++void func_8008CF18(s32 pri, OSMesgQueue* cmdQ, OSMesg* cmdBuf, s32 n) {  // osCreatePiManager
++    (void)pri; (void)cmdQ; (void)cmdBuf; (void)n;
++}
++s32 func_8008E518(void* mb_in, s32 pri, s32 dir, u32 devAddr, void* vAddr_in, u32 n, OSMesgQueue* mq_in) {  // osPiStartDma
++    (void)pri;
++    void* vAddr = XG2_ABI_PTR(void*, vAddr_in);
++    OSMesgQueue* mq = XG2_ABI_PTR(OSMesgQueue*, mq_in);
++    const OSMesg mb = xg2_p32_abi_mesg(mb_in);
+     unsigned size = 0;
+     const u8* rom = xg2_rom(&size);
+     u32 off = devAddr & 0x0FFFFFFF;
+-    if (dir == 0 && rom && off < size) {
++    if (dir == 0 && rom && vAddr && off < size) {
+         u32 len = off + n <= size ? n : size - off;
+         std::memcpy(vAddr, rom + off, len);
+         xg2_convert_dma(off, vAddr, len);  // files the game reads raw, into PC byte order (assets.cpp)
+@@ -1370,26 +1651,29 @@ static void ContInit(u8* bits, u8* status) {
+         status[i * 4 + 3] = on ? 0 : 8;         // errno: CONT_NO_RESPONSE_ERROR for absent ports
+     }
+ }
+-s32 func_80088048(OSMesgQueue* P32 mq, u8* P32 bits, u8* P32 status) {  // osContInit
+-    ContInit(bits, status);
++s32 func_80088048(OSMesgQueue* mq_in, u8* bits_in, u8* status_in) {  // osContInit
++    (void)mq_in;
++    ContInit(XG2_ABI_PTR(u8*, bits_in), XG2_ABI_PTR(u8*, status_in));
+     xg2_test_scrub();  // (test mode: SDL's set-up left its own values on this thread's stack)
+     return 0;
+ }
+-s32 func_80087DE8(OSMesgQueue* P32 mq) {  // osContStartReadData: the SI completion event follows
++s32 func_80087DE8(OSMesgQueue* mq_in) {  // osContStartReadData: the SI completion event follows
++    (void)mq_in;
+     PostEvent(OS_EVENT_SI);
+     return 0;
+ }
+-void func_80087EAC(u8* P32 pads) {  // osContGetReadData: OSContPad {u16 button; s8 x, y; u8 errno} x4
+-    xg2_input_read(pads);
++void func_80087EAC(u8* pads_in) {  // osContGetReadData: OSContPad {u16 button; s8 x, y; u8 errno} x4
++    xg2_input_read(XG2_ABI_PTR(u8*, pads_in));
+     xg2_test_scrub();
+ }
+-s32 func_80087BC8(OSMesgQueue* P32 mq) {  // osContStartQuery
++s32 func_80087BC8(OSMesgQueue* mq_in) {  // osContStartQuery
++    (void)mq_in;
+     PostEvent(OS_EVENT_SI);
+     return 0;
+ }
+-void func_80087C4C(u8* P32 status) {  // osContGetQuery
++void func_80087C4C(u8* status_in) {  // osContGetQuery
+     u8 bits;
+-    ContInit(&bits, status);
++    ContInit(&bits, XG2_ABI_PTR(u8*, status_in));
+     xg2_test_scrub();
+ }
+ 
+@@ -1605,15 +1889,31 @@ void PakBackup() {
+ extern u16 D_80093EC0;  // the game's company code, game code and file extension (80072AD4)
+ extern s32 D_80093EC4;
+ s32 func_800DD418(s32);                // the save writer: with no buffer, its length
+-s32 func_80070560(u8* p, u32 n);       // the save checksum
+ void xg2_save_ghost(u8* data, u32 size, s32 to_n64);
++// Native C++ implementation of func_80070560 (src/funcs/80070560.c) so native heap buffers (std::vector<u8>)
++// outside the 32-bit P32 arena are never truncated across the func_* pointer-compression boundary.
++static u32 PakSaveChecksumNative(const u8* p, u32 n) {
++    u32 sum = 31;
++    u32 sh = 0;
++    u32 r = 0;
++    while (n--) {
++        const u32 term = (u32)(*p++) ^ ((r >> 9) & 0xFFu);
++        sum += term << sh;
++        r = (r + 5u) * 13u;
++        sh++;
++        if (sh >= 17u) {
++            sh = 0;
++        }
++    }
++    return sum;
++}
+ void PakMigrateGame(PakFile& f) {
+     u32 size = (u32)f.data.size(), len = (u32)func_800DD418(0);
+     if (len < 0x16A8 || len + 4 > size) return;
+     u8* d = f.data.data();
+     xg2_save_ghost(d + len - 0x16A8, 0x16A8, 1);  // the saved lap, last in the data
+     for (u32 o = len; o < size - 4; o++) d[o] = (u8)(0xDEADBEEFu >> (24 - 8 * (o & 3)));  // padding words
+-    u32 c = (u32)func_80070560(d, size - 4);
++    u32 c = PakSaveChecksumNative(d, size - 4);
+     d[size - 4] = c >> 24, d[size - 3] = c >> 16, d[size - 2] = c >> 8, d[size - 1] = (u8)c;
+ }
+ bool PakLoadOld() {
+@@ -1679,21 +1979,28 @@ inline u16 PakCompany(s32 company) {
+     return (u16)company;
+ }
+ 
+-s32 func_8008B858(void* P32 mq, s32* P32 pfs, s32 ch) {  // osPfsInitPak
++s32 func_8008B858(void* mq_in, s32* pfs_in, s32 ch) {  // osPfsInitPak
++    s32* pfs = XG2_ABI_PTR(s32*, pfs_in);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+-    if (ch != 0) return PFS_ERR_NOPACK;
++    if (ch != 0 || !pfs) return PFS_ERR_NOPACK;
+     std::memset(pfs, 0, 0x68);
+     pfs[0] = 1;  // PFS_INITIALIZED
+-    pfs[1] = (s32)(uintptr_t)mq;
++    pfs[1] = (s32)xg2_p32_abi_addr((uintptr_t)mq_in);
+     pfs[2] = ch;
+     PakLoad();
+     return 0;
+ }
+-s32 func_8008B248(void* P32 mq, u8* P32 pattern) {  // osPfsIsPlug
+-    *pattern = 1;
++s32 func_8008B248(void* mq_in, u8* pattern_in) {  // osPfsIsPlug
++    (void)mq_in;
++    u8* pattern = XG2_ABI_PTR(u8*, pattern_in);
++    if (pattern) *pattern = 1;
+     return 0;
+ }
+-s32 func_800884E8(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, const u8* P32 ext, s32 size, s32* P32 file) {  // osPfsAllocateFile
++s32 func_800884E8(void* pfs_in, s32 company32, u32 game, const u8* name_in, const u8* ext_in, s32 size, s32* file_in) {  // osPfsAllocateFile
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    const u8* name = XG2_ABI_PTR(const u8*, name_in);
++    const u8* ext = XG2_ABI_PTR(const u8*, ext_in);
++    s32* file = XG2_ABI_PTR(s32*, file_in);
+     const u16 company = PakCompany(company32);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+@@ -1718,7 +2025,10 @@ s32 func_800884E8(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
+     PakSave();
+     return 0;
+ }
+-s32 func_8008A288(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, const u8* P32 ext) {  // osPfsDeleteFile
++s32 func_8008A288(void* pfs_in, s32 company32, u32 game, const u8* name_in, const u8* ext_in) {  // osPfsDeleteFile
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    const u8* name = XG2_ABI_PTR(const u8*, name_in);
++    const u8* ext = XG2_ABI_PTR(const u8*, ext_in);
+     const u16 company = PakCompany(company32);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+@@ -1728,7 +2038,9 @@ s32 func_8008A288(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
+     PakSave();
+     return 0;
+ }
+-s32 func_8008A994(void* P32 pfs, s32 file, s32 flag, s32 offset, s32 size, u8* P32 buf) {  // osPfsReadWriteFile
++s32 func_8008A994(void* pfs_in, s32 file, s32 flag, s32 offset, s32 size, u8* buf_in) {  // osPfsReadWriteFile
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    u8* buf = XG2_ABI_PTR(u8*, buf_in);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+     if (file < 0 || file >= 16 || !gPak[file].used || offset < 0 || size < 0 || (offset | size) & 31 ||
+@@ -1742,7 +2054,9 @@ s32 func_8008A994(void* P32 pfs, s32 file, s32 flag, s32 offset, s32 size, u8* P
+     }
+     return 0;
+ }
+-s32 func_8008AD98(void* P32 pfs, s32 file, u8* P32 st) {  // osPfsFileState: {u32 size, game; u16 company; char ext[4], name[16]}
++s32 func_8008AD98(void* pfs_in, s32 file, u8* st_in) {  // osPfsFileState: {u32 size, game; u16 company; char ext[4], name[16]}
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    u8* st = XG2_ABI_PTR(u8*, st_in);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+     if (file < 0 || file >= 16 || !gPak[file].used) return PFS_ERR_INVALID;
+@@ -1754,7 +2068,11 @@ s32 func_8008AD98(void* P32 pfs, s32 file, u8* P32 st) {  // osPfsFileState: {u3
+     std::memcpy(st + 14, gPak[file].name, 16);
+     return 0;
+ }
+-s32 func_8008B088(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, const u8* P32 ext, s32* P32 file) {  // osPfsFindFile
++s32 func_8008B088(void* pfs_in, s32 company32, u32 game, const u8* name_in, const u8* ext_in, s32* file_in) {  // osPfsFindFile
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    const u8* name = XG2_ABI_PTR(const u8*, name_in);
++    const u8* ext = XG2_ABI_PTR(const u8*, ext_in);
++    s32* file = XG2_ABI_PTR(s32*, file_in);
+     const u16 company = PakCompany(company32);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+@@ -1763,13 +2081,18 @@ s32 func_8008B088(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
+     *file = i;
+     return 0;
+ }
+-s32 func_8008B5B8(void* P32 pfs, s32* P32 bytes) {  // osPfsFreeBlocks
++s32 func_8008B5B8(void* pfs_in, s32* bytes_in) {  // osPfsFreeBlocks
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    s32* bytes = XG2_ABI_PTR(s32*, bytes_in);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+     *bytes = (s32)((kPakPages - PakUsedPages()) * kPakPage);
+     return 0;
+ }
+-s32 func_8008B708(void* P32 pfs, s32* P32 max_files, s32* P32 used) {  // osPfsNumFiles
++s32 func_8008B708(void* pfs_in, s32* max_files_in, s32* used_in) {  // osPfsNumFiles
++    void* pfs = XG2_ABI_PTR(void*, pfs_in);
++    s32* max_files = XG2_ABI_PTR(s32*, max_files_in);
++    s32* used = XG2_ABI_PTR(s32*, used_in);
+     std::lock_guard<std::recursive_mutex> lock(gPakMutex);
+     if (!PakHere(pfs)) return PFS_ERR_NOPACK;
+     *max_files = 16;
+@@ -1777,9 +2100,9 @@ s32 func_8008B708(void* P32 pfs, s32* P32 max_files, s32* P32 used) {  // osPfsN
+     for (PakFile& p : gPak) *used += p.used;
+     return 0;
+ }
+-s32 func_8008CCE8(void) { return PFS_ERR_NOPACK; }  // osMotorInit: no rumble pak (rumble: xg2_rumble_frame)
+-s32 func_8008CA00(void* P32 pfs) { return 0; }          // osMotorStart
+-s32 func_8008C898(void* P32 pfs) { return 0; }          // osMotorStop
++s32 func_8008CCE8(void) { return PFS_ERR_NOPACK; }         // osMotorInit: no rumble pak (rumble: xg2_rumble_frame)
++s32 func_8008CA00(void* pfs) { (void)pfs; return 0; }      // osMotorStart
++s32 func_8008C898(void* pfs) { (void)pfs; return 0; }      // osMotorStop
+ 
+ // ================================================================ rumble
+ // On the N64 a controller held a Controller Pak or a Rumble Pak, not both. The port keeps the Controller Pak in
+@@ -1817,7 +2140,9 @@ struct ALHeap {
+     s32 len;
+     s32 count;
+ };
+-void func_8007DAD8(ALHeap* P32 hp, u8* P32 base, s32 len) {  // alHeapInit
++void func_8007DAD8(ALHeap* hp_in, u8* base_in, s32 len) {  // alHeapInit
++    ALHeap* hp = XG2_ABI_PTR(ALHeap*, hp_in);
++    u8* base = XG2_ABI_PTR(u8*, base_in);
+     hp->base = hp->cur = base;
+     hp->len = len;
+     hp->count = 0;
+@@ -1841,7 +2166,8 @@ u32 xg2_io_read32(u32 addr) {
+     }
+ }
+ s32 func_800866E8(u32 freq) { return (s32)freq; }  // osAiSetFrequency
+-s32 func_80086848(void* P32 buf, u32 len) {             // osAiSetNextBuffer
++s32 func_80086848(void* buf_in, u32 len) {             // osAiSetNextBuffer
++    const void* buf = XG2_ABI_PTR(const void*, buf_in);
+     if (TestOn()) {
+         gAiQueued += (long long)(len / 4) * 1000;
+         if (xg2_test_mode() == 2) xg2_audio_play(buf, len);  // (a replay runs faster than real time: not played)
+@@ -1871,41 +2197,53 @@ void* _ReturnAddress(void);
+ void xg2_mtx_tag(void* m, void* caller);
+ void xg2_lookat_tag(void* l, void* caller);
+ #define XG2_TAG(m) xg2_mtx_tag((m), _ReturnAddress())
+-void func_8007A758(MtxRow* P32 mf, s32* P32 m) { MtxF2L(mf, m); XG2_TAG(m); }  // guMtxF2L
+-void func_8007A910(MtxRow* P32 mf, s32* P32 m) { MtxL2F(mf, m); }  // guMtxL2F(mf, m): float out first, as in libultra
+-void func_8007A8E0(s32* P32 m) {                           // guMtxIdent
++void func_8007A758(MtxRow* mf_in, s32* m_in) {  // guMtxF2L
++    s32* m = XG2_ABI_PTR(s32*, m_in);
++    MtxF2L(XG2_ABI_PTR(MtxRow*, mf_in), m);
++    XG2_TAG(m);
++}
++void func_8007A910(MtxRow* mf_in, s32* m_in) {  // guMtxL2F(mf, m): float out first, as in libultra
++    MtxL2F(XG2_ABI_PTR(MtxRow*, mf_in), XG2_ABI_PTR(s32*, m_in));
++}
++void func_8007A8E0(s32* m_in) {                 // guMtxIdent
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     MtxIdentF(mf);
+     MtxF2L(mf, m);
+     XG2_TAG(m);
+ }
+-void func_8007AC98(f32* P32 x, f32* P32 y, f32* P32 z) { Normalize(x, y, z); }  // guNormalize
++void func_8007AC98(f32* x, f32* y, f32* z) {    // guNormalize
++    Normalize(XG2_ABI_PTR(f32*, x), XG2_ABI_PTR(f32*, y), XG2_ABI_PTR(f32*, z));
++}
+ 
+-// (the port's own calls use the inner routines with full pointers: the game-facing func_s take 4-byte ones)
++// (the port's own calls use the inner routines with full pointers; game-facing func_s canonicalize incoming registers)
+ static void MtxXfmF(const MtxRow* mf, f32 x, f32 y, f32 z, f32* ox, f32* oy, f32* oz) {
+     *ox = mf[0][0] * x + mf[1][0] * y + mf[2][0] * z + mf[3][0];
+     *oy = mf[0][1] * x + mf[1][1] * y + mf[2][1] * z + mf[3][1];
+     *oz = mf[0][2] * x + mf[1][2] * y + mf[2][2] * z + mf[3][2];
+ }
+-void func_8007A9C8(MtxRow* P32 mf, f32 x, f32 y, f32 z, f32* P32 ox, f32* P32 oy, f32* P32 oz) {  // guMtxXFMF
+-    MtxXfmF(mf, x, y, z, ox, oy, oz);
++void func_8007A9C8(MtxRow* mf, f32 x, f32 y, f32 z, f32* ox, f32* oy, f32* oz) {  // guMtxXFMF
++    MtxXfmF(XG2_ABI_PTR(const MtxRow*, mf), x, y, z,
++            XG2_ABI_PTR(f32*, ox), XG2_ABI_PTR(f32*, oy), XG2_ABI_PTR(f32*, oz));
+ }
+-void func_8007ABD8(s32* P32 m, f32 x, f32 y, f32 z, f32* P32 ox, f32* P32 oy, f32* P32 oz) {  // guMtxXFML
++void func_8007ABD8(s32* m, f32 x, f32 y, f32 z, f32* ox, f32* oy, f32* oz) {      // guMtxXFML
+     MtxF mf;
+-    MtxL2F(mf, m);
+-    MtxXfmF(mf, x, y, z, ox, oy, oz);
++    MtxL2F(mf, XG2_ABI_PTR(const s32*, m));
++    MtxXfmF(mf, x, y, z, XG2_ABI_PTR(f32*, ox), XG2_ABI_PTR(f32*, oy), XG2_ABI_PTR(f32*, oz));
+ }
+-void func_8007AC38(s32* P32 a, s32* P32 b, s32* P32 res) {  // guMtxCatL: res = a * b
++void func_8007AC38(s32* a, s32* b, s32* res_in) {  // guMtxCatL: res = a * b
++    s32* res = XG2_ABI_PTR(s32*, res_in);
+     MtxF fa, fb, fr;
+-    MtxL2F(fa, a);
+-    MtxL2F(fb, b);
++    MtxL2F(fa, XG2_ABI_PTR(const s32*, a));
++    MtxL2F(fb, XG2_ABI_PTR(const s32*, b));
+     for (int i = 0; i < 4; i++)
+         for (int j = 0; j < 4; j++) fr[i][j] = fa[i][0] * fb[0][j] + fa[i][1] * fb[1][j] + fa[i][2] * fb[2][j] + fa[i][3] * fb[3][j];
+     MtxF2L(fr, res);
+     XG2_TAG(res);
+ }
+ 
+-void func_8007AE7C(s32* P32 m, f32 l, f32 r, f32 b, f32 t, f32 n, f32 f, f32 scale) {  // guOrtho
++void func_8007AE7C(s32* m_in, f32 l, f32 r, f32 b, f32 t, f32 n, f32 f, f32 scale) {  // guOrtho
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     MtxIdentF(mf);
+     mf[0][0] = 2 / (r - l);
+@@ -1960,7 +2298,9 @@ void xg2_hud_box_to_edges(void* view, s32* box) {
+     if (v[0] <= 8) box[0] -= e;
+     if (v[0] + v[2] >= 312) box[1] += e;
+ }
+-void func_8007B118(s32* P32 m, u16* P32 perspNorm, f32 fovy, f32 aspect, f32 n, f32 f, f32 scale) {  // guPerspective
++void func_8007B118(s32* m_in, u16* perspNorm_in, f32 fovy, f32 aspect, f32 n, f32 f, f32 scale) {  // guPerspective
++    s32* m = XG2_ABI_PTR(s32*, m_in);
++    u16* perspNorm = XG2_ABI_PTR(u16*, perspNorm_in);
+     // widescreen: the game asks for 4:3 (aspect 1.33); widen it to the picture's shape so the game itself draws
+     // and keeps what is at the sides (the renderer then leaves 3D unsquashed, see GfxSpVertex)
+     if (Fast::gXg2WidePerspective) {
+@@ -1990,15 +2330,18 @@ void func_8007B118(s32* P32 m, u16* P32 perspNorm, f32 fovy, f32 aspect, f32 n,
+     XG2_TAG(m);
+ }
+ 
+-void func_8007A210(s32* P32 m, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya, f32 za, f32 xu, f32 yu, f32 zu) {  // guLookAt
++void func_8007A210(s32* m_in, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya, f32 za, f32 xu, f32 yu, f32 zu) {  // guLookAt
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     LookAtF(mf, xe, ye, ze, xa, ya, za, xu, yu, zu, nullptr, nullptr);
+     MtxF2L(mf, m);
+     XG2_TAG(m);
+ }
+ 
+-void func_8007A6D8(s32* P32 m, u8* P32 l, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya, f32 za, f32 xu, f32 yu,
++void func_8007A6D8(s32* m_in, u8* l_in, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya, f32 za, f32 xu, f32 yu,
+                    f32 zu) {  // guLookAtReflect: matrix plus the two LookAt "lights" (16 bytes each)
++    s32* m = XG2_ABI_PTR(s32*, m_in);
++    u8* l = XG2_ABI_PTR(u8*, l_in);
+     MtxF mf;
+     f32 right[3], up[3];
+     LookAtF(mf, xe, ye, ze, xa, ya, za, xu, yu, zu, right, up);
+@@ -2013,20 +2356,25 @@ void func_8007A6D8(s32* P32 m, u8* P32 l, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya
+     xg2_lookat_tag(l, _ReturnAddress());  // high frame rate: the reflection directions are blended too
+ }
+ 
+-void func_8007B178(MtxRow* P32 mf, f32 a, f32 x, f32 y, f32 z) { RotateF(mf, a, x, y, z); }  // guRotateF
+-void func_8007B30C(s32* P32 m, f32 a, f32 x, f32 y, f32 z) {                               // guRotate
++void func_8007B178(MtxRow* mf, f32 a, f32 x, f32 y, f32 z) {  // guRotateF
++    RotateF(XG2_ABI_PTR(MtxRow*, mf), a, x, y, z);
++}
++void func_8007B30C(s32* m_in, f32 a, f32 x, f32 y, f32 z) {  // guRotate
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     RotateF(mf, a, x, y, z);
+     MtxF2L(mf, m);
+     XG2_TAG(m);
+ }
+-void func_8007B4B4(s32* P32 m, f32 r, f32 p, f32 h) {  // guRotateRPY
++void func_8007B4B4(s32* m_in, f32 r, f32 p, f32 h) {  // guRotateRPY
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     RpyF(mf, r, p, h, 1.0f);
+     MtxF2L(mf, m);
+     XG2_TAG(m);
+ }
+-void func_8007B55C(s32* P32 m, f32 x, f32 y, f32 z) {  // guScale
++void func_8007B55C(s32* m_in, f32 x, f32 y, f32 z) {  // guScale
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     MtxIdentF(mf);
+     mf[0][0] = x;
+@@ -2035,7 +2383,8 @@ void func_8007B55C(s32* P32 m, f32 x, f32 y, f32 z) {  // guScale
+     MtxF2L(mf, m);
+     XG2_TAG(m);
+ }
+-void func_8007B820(s32* P32 m, f32 x, f32 y, f32 z) {  // guTranslate
++void func_8007B820(s32* m_in, f32 x, f32 y, f32 z) {  // guTranslate
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     MtxIdentF(mf);
+     mf[3][0] = x;
+@@ -2050,10 +2399,11 @@ static void PositionF(MtxRow* mf, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32
+     mf[3][1] = y;
+     mf[3][2] = z;
+ }
+-void func_8007B878(MtxRow* P32 mf, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32 z) {  // guPositionF
+-    PositionF(mf, r, p, h, s, x, y, z);
++void func_8007B878(MtxRow* mf, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32 z) {  // guPositionF
++    PositionF(XG2_ABI_PTR(MtxRow*, mf), r, p, h, s, x, y, z);
+ }
+-void func_8007BA28(s32* P32 m, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32 z) {  // guPosition
++void func_8007BA28(s32* m_in, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32 z) {  // guPosition
++    s32* m = XG2_ABI_PTR(s32*, m_in);
+     MtxF mf;
+     PositionF(mf, r, p, h, s, x, y, z);
+     MtxF2L(mf, m);
+diff --git a/port/src/version.h b/port/src/version.h
+index c2de8f5..6b8fdbb 100644
+--- a/port/src/version.h
++++ b/port/src/version.h
+@@ -7,4 +7,4 @@
+ // the project's name (the user's choice, 2026-12-11): what the window, the menus, the log and the downloads
+ // call the port. The program file stays xg2 / xg2.exe, and "Extreme-G 2" still names the game itself (the ROM
+ // a player brings, the 1999 PC version on Steam).
+-#define XG2_NAME "SkylineDrop"
++#define XG2_NAME "MachVeil"
+diff --git a/tools/replay_test.py b/tools/replay_test.py
+index 54bbf1c..6da518c 100644
+--- a/tools/replay_test.py
++++ b/tools/replay_test.py
+@@ -49,17 +49,22 @@ import argparse, json, os, queue, shutil, struct, subprocess, sys, threading, ti
+ from concurrent.futures import ThreadPoolExecutor
+ 
+ LINUX = sys.platform.startswith("linux")
++MACOS = sys.platform == "darwin"
++POSIX = LINUX or MACOS
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ REL = os.path.join(ROOT, "port", "build64", "Release")
+-EXE = MAIN = os.path.join(ROOT, "port", "build-linux", "xg2") if LINUX else os.path.join(REL, "xg2.exe")
++EXE = MAIN = (os.path.join(ROOT, "port", "build-macos", "xg2") if MACOS
++              else os.path.join(ROOT, "port", "build-linux", "xg2") if LINUX
++              else os.path.join(REL, "xg2.exe"))
+ OTHER = None      # --cross: the check build's exe
+ ROM = None        # --rom
+ SMOOTH = None     # --smooth: smooth frame pacing at this rate
+ SHOW = None       # --window: a ShowWindow value for the game's window (Windows)
+ DESKTOP = None    # --window hidden: the name of a desktop of their own for the game's windows (Windows)
+ OFFSCREEN = False # --window hidden on Linux: SDL's offscreen video driver (no window anywhere)
++MACOS_HIDDEN = False # --window hidden on macOS: offscreen Metal drawable (XG2_WINDOW_HIDDEN=1)
+ REPLAYS = os.path.join(ROOT, "tests", "replays")
+-OUT = os.path.join(REPLAYS, "out-linux" if LINUX else "out")
++OUT = os.path.join(REPLAYS, "out-macos" if MACOS else "out-linux" if LINUX else "out")
+ RUN = os.path.join(OUT, "run")
+ ATTRACT = ("attract", "idle:21600")
+ # the attract demo (4 AI bikes: D_80091968 = 4) on each of the 12 race tracks: XG2_DEMO_TRACK (src/overlay_1/800DE4B0.c,
+@@ -89,9 +94,13 @@ def cfg_rom(folder):
+ 
+ 
+ def rom_path():
+-    rom = ROM or (cfg_rom(os.path.dirname(EXE)) if LINUX else None) or cfg_rom(REL)
++    base_rom = os.path.join(ROOT, "baserom.us.z64")
++    rom = (ROM
++           or (cfg_rom(os.path.dirname(EXE)) if POSIX else None)
++           or cfg_rom(REL)
++           or (base_rom if os.path.exists(base_rom) else None))
+     if not rom or not os.path.exists(rom):
+-        sys.exit("replay_test: no ROM: start port/build64/Release/xg2.exe once and choose it (Linux: or --rom)")
++        sys.exit("replay_test: no ROM: place baserom.us.z64 in repo root or pass --rom")
+     return rom
+ 
+ 
+@@ -129,7 +138,7 @@ def setup_run(pak=None, config=None, run=None):
+     # (DirectX shaders: the game keeps them in cache/, beside the settings before 12-12)
+     caches = [c for c in (os.path.join(REL, "cache", "shader_cache.bin"), os.path.join(REL, "shader_cache.bin"))
+               if os.path.exists(c)]
+-    if caches and not LINUX:
++    if caches and not POSIX:
+         os.makedirs(os.path.join(RUN, "cache"), exist_ok=True)
+         shutil.copy2(caches[0], os.path.join(RUN, "cache", "shader_cache.bin"))
+     p = os.path.join(RUN, "saves", "test.mpk")
+@@ -184,6 +193,9 @@ def popen_fixed(cmd, cwd, env):
+     (port/src/testmode.cpp). Returns (process handle, pid).
+     Linux: address randomisation off for it (personality ADDR_NO_RANDOMIZE, as setarch -R); no output, so the
+     game writes its log (logs/xg2.log), as on Windows. Returns the Popen."""
++    if MACOS:
++        return subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                                stderr=subprocess.DEVNULL)
+     if LINUX:
+         libc = linux_libc()
+ 
+@@ -249,7 +261,7 @@ def wait_fixed(h, timeout, grows=None):
+     """wait for a process from popen_fixed: its exit code, or None (then it is killed) after timeout seconds, or
+     once the file `grows` (the run's fingerprints, written in 64 KB blocks: every few seconds) has not grown for
+     STALL seconds: a stuck run ends in minutes, not at the timeout"""
+-    if LINUX:
++    if POSIX:
+         t0 = last = time.time()
+         size = -1
+         while True:
+@@ -290,7 +302,9 @@ def wait_fixed(h, timeout, grows=None):
+ 
+ 
+ def running():
+-    if LINUX:
++    if MACOS and MACOS_HIDDEN:
++        return False
++    if POSIX:
+         return subprocess.run(["pgrep", "-x", "xg2"], capture_output=True).returncode == 0
+     return b"xg2.exe" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq xg2.exe"], capture_output=True).stdout
+ 
+@@ -303,10 +317,12 @@ def run_game(env_extra, fp_out, pak=None, config=None, timeout=TIMEOUT, stall=Tr
+     pakp = setup_run(pak, config, RUN)
+     env = dict(os.environ)
+     for k in ("XG2_RECORD", "XG2_REPLAY", "XG2_TEST_PACED", "XG2_FP_DUMP", "XG2_PRESS", "XG2_PADS", "XG2_DEMO_TRACK",
+-              "XG2_VARLOG", "XG2_TEST_SMOOTH"):
++              "XG2_VARLOG", "XG2_TEST_SMOOTH", "XG2_WINDOW_HIDDEN"):
+         env.pop(k, None)
+     if SMOOTH:
+         env["XG2_TEST_SMOOTH"] = str(SMOOTH)
++    if MACOS_HIDDEN:
++        env["XG2_WINDOW_HIDDEN"] = "1"
+     if OFFSCREEN:
+         # Linux: the game draws into a surface no display has (SDL's "offscreen" driver, OpenGL through EGL).
+         # Tried 12-11 in WSL: the same graphics driver file is loaded as with a window, the game state is
+@@ -617,11 +633,12 @@ def main():
+                          "SDL's offscreen driver); back, min (Windows: shown without being activated, or "
+                          "minimised: tried 12-11, both still took the keyboard)")
+     a = ap.parse_args()
+-    global OTHER, EXE, MAIN, ROM, SMOOTH, SHOW, DESKTOP, OFFSCREEN
++    global OTHER, EXE, MAIN, ROM, SMOOTH, SHOW, DESKTOP, OFFSCREEN, MACOS_HIDDEN
+     OFFSCREEN = a.window == "hidden" and LINUX
++    MACOS_HIDDEN = a.window == "hidden" and MACOS
+     SMOOTH = a.smooth
+     SHOW = {"back": 4, "min": 7}.get(a.window)  # SW_SHOWNOACTIVATE, SW_SHOWMINNOACTIVE
+-    DESKTOP = "xg2-replay-tests" if a.window == "hidden" and not LINUX else None
++    DESKTOP = "xg2-replay-tests" if a.window == "hidden" and not POSIX else None
+     if a.exe:
+         EXE = MAIN = os.path.abspath(a.exe)
+     if a.rom:

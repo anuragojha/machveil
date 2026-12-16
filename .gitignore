@@ -1,0 +1,64 @@
+# Bootstrapped upstream engine & local verification evidence (never tracked in git)
+engine/xg2-decomp/
+evidence/
+
+# Never commit ROMs, saves, or extracted cartridge assets
+*.z64
+*.v64
+*.n64
+*.rom
+*.mpk
+*.sav
+baserom*
+extracted/
+asm/
+
+# Never commit screenshots, raw frame dumps, or binary artifacts
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.raw
+*.o
+*.a
+*.dylib
+*.so
+*.exe
+*.pdb
+*.map
+
+# Never commit signing profiles, certificates, or local secrets
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# Build & IDE directories
+__pycache__/
+**/__pycache__/
+*.py[cod]
+build/
+build-*/
+**/build/
+**/build-*/
+DerivedData/
+.build/
+**/.build/
+.swiftpm/
+**/.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.dSYM
+*.dSYM/
+*.ipa
+*.app
+*.app/
+*.app.staging
+*.app.staging/
+.DS_Store
+default.profraw
