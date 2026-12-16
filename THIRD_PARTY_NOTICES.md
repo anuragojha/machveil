@@ -14,7 +14,7 @@ Unified patch files (`patches/*.patch`) and `packages/Ptr32Arm64/src/xg2_ptr32.c
 
 ### `jrnelluc/xg2-decomp` (PC Port Infrastructure & Patch Context)
 - **Source**: https://github.com/jrnelluc/xg2-decomp
-- **Pinned Revision**: `ccdb370915a1352022ba20c433329c05e4c4b3a3`
+- **Pinned Revision**: `359ee85ebd18d80f11dda5e79478cf9d625508ee`
 - **Role in Git**: MIT-licensed PC port infrastructure excerpts in `patches/xg2-decomp-apple-arm64.patch`, `patches/libultraship-apple-metal.patch` (incremental over `port/patches/libultraship.patch`), and the x86-64/Linux base pass extended in `packages/Ptr32Arm64/src/xg2_ptr32.cpp`.
 - **Role in Local Builds**: Cloned locally into gitignored `engine/xg2-decomp/` by `scripts/bootstrap_engine.sh` and compiled locally into `macOS`, `iOS`, `watchOS`, and `soft_fast3d` verification builds.
 

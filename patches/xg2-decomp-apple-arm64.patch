@@ -1261,7 +1261,7 @@ index 566e917..17e6c74 100644
      config->Save();
      std::fprintf(stderr, "%s\n", kClosedNormally);  // (the next start looks for it: Xg2CheckLastRun)
 diff --git a/port/src/menu.cpp b/port/src/menu.cpp
-index 265dc9d..b4af4a8 100644
+index f296de1..c9ac13f 100644
 --- a/port/src/menu.cpp
 +++ b/port/src/menu.cpp
 @@ -37,6 +37,7 @@
@@ -1272,7 +1272,7 @@ index 265dc9d..b4af4a8 100644
  #include "pcmusic.h"
  #include "pcsfx.h"
  #include "version.h"
-@@ -1525,19 +1526,20 @@ class Xg2Menu : public Ship::GuiWindow {
+@@ -1522,19 +1523,20 @@ class Xg2Menu : public Ship::GuiWindow {
          std::memcpy(&prof, D_800E4448 + player * 120, 4);
          if (!prof) std::memcpy(&prof, D_80182EA8 + 0x16F8 + player * 4, 4);
          if (prof < 0x10000) return false;
@@ -1296,7 +1296,7 @@ index 265dc9d..b4af4a8 100644
              // one N64 button each, all different
              if (v <= 0 || (v & (v - 1)) || (v & ~kLayoutButtons) || (seen & v)) return false;
              seen |= (uint16_t)v;
-@@ -3050,7 +3052,7 @@ static uint32_t sCheatPoolUsed = 0;
+@@ -3047,7 +3049,7 @@ static uint32_t sCheatPoolUsed = 0;
  extern "C" void xg2_cheat_pool_reset(void) { sCheatPoolUsed = 0; }
  static void SdLoad(int id) {
      const int keepAt = D_80090D00, keepRoom = D_80090D04;
@@ -1305,7 +1305,7 @@ index 265dc9d..b4af4a8 100644
      D_80090D00 = (int)(base + sCheatPoolUsed);
      D_80090D04 = (int)(sizeof sCheatPool - sCheatPoolUsed);
      func_800EAFE8(id);
-@@ -3102,8 +3104,13 @@ extern "C" int16_t* xg2_pickup_mix(int16_t* list, uint8_t* start) {
+@@ -3099,8 +3101,13 @@ extern "C" int16_t* xg2_pickup_mix(int16_t* list, uint8_t* start) {
  // What the game's HUD drawing adds to the cheats in force when it asks "no HUD?" (src/funcs/8006D1EC.c, PC
  // only): the No HUD cheat's bit with Graphics > Hide race HUD chosen. Only that drawing sees it; the cheat
  // words stay as they are. Never in a replay test.
@@ -1860,14 +1860,15 @@ index 734d7b4..b246458 100644
  // a stack of its own for the crash report on this thread (a stack overflow leaves none to run it on)
  void xg2_crash_stack_for_thread(void);
 diff --git a/port/src/romdata.cpp b/port/src/romdata.cpp
-index 15c0b00..8547c14 100644
+index 11f6527..1e0bcb9 100644
 --- a/port/src/romdata.cpp
 +++ b/port/src/romdata.cpp
-@@ -6,6 +6,14 @@
+@@ -6,6 +6,15 @@
  // Extreme-G 2 (USA), unpack the code blocks (LZSS / LZHUF, the same formats as tools/lzss.py and
  // tools/lhuf.py) and apply the recipe.
  #include "romdata.h"
 +#include "p32.h"
++#include "version.h"
 +
 +#ifdef __APPLE__
 +#include <dlfcn.h>
@@ -1878,7 +1879,7 @@ index 15c0b00..8547c14 100644
  
  #include <algorithm>
  #include <atomic>
-@@ -349,7 +357,7 @@ bool IsFuncStart(uint32_t v) {
+@@ -349,7 +358,7 @@ bool IsFuncStart(uint32_t v) {
  }
  void FixPtr(uint8_t* p) {  // big-endian N64 address -> PC pointer
      uint32_t v = Be32(p);
@@ -1887,7 +1888,7 @@ index 15c0b00..8547c14 100644
      std::memcpy(p, &q, 4);
  }
  void FixU32(uint8_t* p) {
-@@ -449,9 +457,9 @@ bool Looks32(const uint8_t* p, uint32_t nwords) {
+@@ -449,9 +458,9 @@ bool Looks32(const uint8_t* p, uint32_t nwords) {
  void Convert32(uint8_t* p, uint32_t nwords) {
      for (uint32_t i = 0; i < nwords; i++) {
          uint32_t w = Be32(p + i * 4);
@@ -1899,7 +1900,7 @@ index 15c0b00..8547c14 100644
          }
          std::memcpy(p + i * 4, &out, 4);
      }
-@@ -594,7 +602,7 @@ void ApplyOps(const Image& img, uint32_t lo, uint32_t hi) {
+@@ -594,7 +603,7 @@ void ApplyOps(const Image& img, uint32_t lo, uint32_t hi) {
                      // Genuine integers in this range (about -2.1e9) or floats (about -1e-38) do not occur.
                      if (v >= 0x8004B400u && v < 0x80800000u) {
                          if (void* p = Relocate(v)) {
@@ -1908,7 +1909,7 @@ index 15c0b00..8547c14 100644
                              gIntPointers++;
                          }
                      }
-@@ -612,7 +620,7 @@ void ApplyOps(const Image& img, uint32_t lo, uint32_t hi) {
+@@ -612,7 +621,7 @@ void ApplyOps(const Image& img, uint32_t lo, uint32_t hi) {
                      uint32_t v = Be32(src);
                      // an N64 address becomes the PC address; anything else is a number kept as is
                      // (4 bytes in both builds: the game's pointers are 4 bytes, docs/PORT_64BIT.md)
@@ -1917,7 +1918,16 @@ index 15c0b00..8547c14 100644
                      std::memcpy(dst, &out, 4);
                      dst += 4;
                      break;
-@@ -1105,6 +1113,49 @@ std::string Xg2LoadRomData(const std::string& appDir, const std::string& romPath
+@@ -991,7 +1000,7 @@ std::string WhyNotOurs(const std::vector<uint8_t>& rom) {
+         case 'J':
+             return "That is the Japanese version of Extreme-G 2. For now only the US version works.";
+     }
+-    return "That is Extreme-G 2, but not the US release SkylineDrop needs (a modified or bad dump?).";
++    return "That is Extreme-G 2, but not the US release " XG2_NAME " needs (a modified or bad dump?).";
+ }
+ 
+ // our ROM from a file (.z64/.n64/.v64, or a .zip holding one), big-endian; "" or why not, in plain words
+@@ -1129,6 +1138,49 @@ std::string Xg2LoadRomData(const std::string& appDir, const std::string& romPath
  //   anything else -> as it is
  #ifdef _WIN32
  extern "C" char __ImageBase;  // the program's first byte in memory (the linker's)
@@ -1967,7 +1977,7 @@ index 15c0b00..8547c14 100644
  #else
  extern "C" char __ehdr_start[], _end[];
  #endif
-@@ -1115,17 +1166,19 @@ extern "C" uint32_t xg2_n64_word(uint32_t w) {
+@@ -1139,17 +1191,19 @@ extern "C" uint32_t xg2_n64_word(uint32_t w) {
          const uint8_t* m = (const uint8_t*)&__ImageBase;
          int32_t nt;  // (the PE header: e_lfanew at 0x3C; SizeOfImage 0x50 into the NT headers)
          std::memcpy(&nt, m + 0x3C, 4);
@@ -1992,23 +2002,23 @@ index 15c0b00..8547c14 100644
      return w;
  }
 diff --git a/port/src/rompicker.cpp b/port/src/rompicker.cpp
-index 5cc6f10..214398b 100644
+index f2ff57c..7dd3f6b 100644
 --- a/port/src/rompicker.cpp
 +++ b/port/src/rompicker.cpp
-@@ -66,6 +66,13 @@ std::vector<std::string> FindRoms() {
+@@ -62,6 +62,13 @@ std::vector<std::string> FindRoms() {
      dirs.insert(dirs.end(), more.begin(), more.end());
  #ifndef _WIN32
      if (home) dirs.push_back(fs::path(home) / "Emulation" / "roms" / "n64");
 +#endif
 +#ifdef __APPLE__
 +    if (home) {
-+        dirs.push_back(fs::path(home) / "Library" / "Application Support" / "XG2");
++        dirs.push_back(fs::path(home) / "Library" / "Application Support" / "MachVeil");
 +        dirs.push_back(fs::path(home) / "Library" / "Application Support" / "OpenEmu" / "Game Library" / "roms" /
 +                       "Nintendo 64");
 +    }
  #endif
      std::vector<std::string> out;
-     for (auto& d : dirs) {
+     std::vector<fs::path> seen;
 diff --git a/port/src/stack64.S b/port/src/stack64.S
 index e5d142d..827f045 100644
 --- a/port/src/stack64.S
@@ -2163,7 +2173,7 @@ index eec43c7..27e1ab0 100644
      explicit_bzero(buf, sizeof buf);  // (not removed by the optimiser, as SecureZeroMemory)
  #endif
 diff --git a/port/src/ultra.cpp b/port/src/ultra.cpp
-index b130044..3cf75c7 100644
+index ba2c41e..aab8459 100644
 --- a/port/src/ultra.cpp
 +++ b/port/src/ultra.cpp
 @@ -40,6 +40,7 @@ static inline void timeBeginPeriod(unsigned) {}  // (Windows' coarse default tim
@@ -2496,13 +2506,13 @@ index b130044..3cf75c7 100644
 -    RunOnFixedStack(k, t);
 +    uint8_t* base = FixedStackBase() + (size_t)k * (kFixedStackSize + kFixedStackGap);
 +    RunOnStackMemory(base, (void*)(intptr_t)k, FixedStackEntry, k);
- }
++}
 +
 +void EnsurePoolSpawnedLocked() {
 +    if (gPoolSpawned) return;
 +    gPoolSpawned = true;
 +    for (int k = 0; k < kPool; k++) std::thread(PoolMain, k).detach();
-+}
+ }
 +
  void StartHost(Thread* th) {
 +    OverflowSlot* newSlot = nullptr;
@@ -2521,7 +2531,7 @@ index b130044..3cf75c7 100644
 +                gPoolCv.notify_all();
 +                return;
 +            }
-+        }
+         }
 +        for (OverflowSlot* slot : gOverflowSlots) {
 +            if (!slot->busy) {
 +                slot->busy = true;
@@ -2529,7 +2539,7 @@ index b130044..3cf75c7 100644
 +                gPoolCv.notify_all();
 +                return;
 +            }
-         }
++        }
 +        // More than kPool game threads simultaneously active: allocate a reusable stack inside the 32-bit encodable arena
 +        // — never fall back to an OS pthread stack whose address cannot be encoded in 32-bit P32 slots.
 +        const size_t totalBytes = (size_t)kFixedStackSize + (size_t)kFixedStackGap;
@@ -3082,41 +3092,15 @@ index b130044..3cf75c7 100644
      xg2_test_scrub();
  }
  
-@@ -1605,15 +1889,31 @@ void PakBackup() {
+@@ -1605,7 +1889,6 @@ void PakBackup() {
  extern u16 D_80093EC0;  // the game's company code, game code and file extension (80072AD4)
  extern s32 D_80093EC4;
  s32 func_800DD418(s32);                // the save writer: with no buffer, its length
 -s32 func_80070560(u8* p, u32 n);       // the save checksum
  void xg2_save_ghost(u8* data, u32 size, s32 to_n64);
-+// Native C++ implementation of func_80070560 (src/funcs/80070560.c) so native heap buffers (std::vector<u8>)
-+// outside the 32-bit P32 arena are never truncated across the func_* pointer-compression boundary.
-+static u32 PakSaveChecksumNative(const u8* p, u32 n) {
-+    u32 sum = 31;
-+    u32 sh = 0;
-+    u32 r = 0;
-+    while (n--) {
-+        const u32 term = (u32)(*p++) ^ ((r >> 9) & 0xFFu);
-+        sum += term << sh;
-+        r = (r + 5u) * 13u;
-+        sh++;
-+        if (sh >= 17u) {
-+            sh = 0;
-+        }
-+    }
-+    return sum;
-+}
- void PakMigrateGame(PakFile& f) {
-     u32 size = (u32)f.data.size(), len = (u32)func_800DD418(0);
-     if (len < 0x16A8 || len + 4 > size) return;
-     u8* d = f.data.data();
-     xg2_save_ghost(d + len - 0x16A8, 0x16A8, 1);  // the saved lap, last in the data
-     for (u32 o = len; o < size - 4; o++) d[o] = (u8)(0xDEADBEEFu >> (24 - 8 * (o & 3)));  // padding words
--    u32 c = (u32)func_80070560(d, size - 4);
-+    u32 c = PakSaveChecksumNative(d, size - 4);
-     d[size - 4] = c >> 24, d[size - 3] = c >> 16, d[size - 2] = c >> 8, d[size - 1] = (u8)c;
- }
- bool PakLoadOld() {
-@@ -1679,21 +1979,28 @@ inline u16 PakCompany(s32 company) {
+ // func_80070560's sum, here for bytes outside game memory (it takes a 32-bit pointer: a pak file's bytes are on
+ // this program's heap, which can be above 4 GB)
+@@ -1691,21 +1974,28 @@ inline u16 PakCompany(s32 company) {
      return (u16)company;
  }
  
@@ -3151,7 +3135,7 @@ index b130044..3cf75c7 100644
      const u16 company = PakCompany(company32);
      std::lock_guard<std::recursive_mutex> lock(gPakMutex);
      if (!PakHere(pfs)) return PFS_ERR_NOPACK;
-@@ -1718,7 +2025,10 @@ s32 func_800884E8(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
+@@ -1730,7 +2020,10 @@ s32 func_800884E8(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
      PakSave();
      return 0;
  }
@@ -3163,7 +3147,7 @@ index b130044..3cf75c7 100644
      const u16 company = PakCompany(company32);
      std::lock_guard<std::recursive_mutex> lock(gPakMutex);
      if (!PakHere(pfs)) return PFS_ERR_NOPACK;
-@@ -1728,7 +2038,9 @@ s32 func_8008A288(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
+@@ -1740,7 +2033,9 @@ s32 func_8008A288(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
      PakSave();
      return 0;
  }
@@ -3174,7 +3158,7 @@ index b130044..3cf75c7 100644
      std::lock_guard<std::recursive_mutex> lock(gPakMutex);
      if (!PakHere(pfs)) return PFS_ERR_NOPACK;
      if (file < 0 || file >= 16 || !gPak[file].used || offset < 0 || size < 0 || (offset | size) & 31 ||
-@@ -1742,7 +2054,9 @@ s32 func_8008A994(void* P32 pfs, s32 file, s32 flag, s32 offset, s32 size, u8* P
+@@ -1754,7 +2049,9 @@ s32 func_8008A994(void* P32 pfs, s32 file, s32 flag, s32 offset, s32 size, u8* P
      }
      return 0;
  }
@@ -3185,7 +3169,7 @@ index b130044..3cf75c7 100644
      std::lock_guard<std::recursive_mutex> lock(gPakMutex);
      if (!PakHere(pfs)) return PFS_ERR_NOPACK;
      if (file < 0 || file >= 16 || !gPak[file].used) return PFS_ERR_INVALID;
-@@ -1754,7 +2068,11 @@ s32 func_8008AD98(void* P32 pfs, s32 file, u8* P32 st) {  // osPfsFileState: {u3
+@@ -1766,7 +2063,11 @@ s32 func_8008AD98(void* P32 pfs, s32 file, u8* P32 st) {  // osPfsFileState: {u3
      std::memcpy(st + 14, gPak[file].name, 16);
      return 0;
  }
@@ -3198,7 +3182,7 @@ index b130044..3cf75c7 100644
      const u16 company = PakCompany(company32);
      std::lock_guard<std::recursive_mutex> lock(gPakMutex);
      if (!PakHere(pfs)) return PFS_ERR_NOPACK;
-@@ -1763,13 +2081,18 @@ s32 func_8008B088(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
+@@ -1775,13 +2076,18 @@ s32 func_8008B088(void* P32 pfs, s32 company32, u32 game, const u8* P32 name, co
      *file = i;
      return 0;
  }
@@ -3219,7 +3203,7 @@ index b130044..3cf75c7 100644
      std::lock_guard<std::recursive_mutex> lock(gPakMutex);
      if (!PakHere(pfs)) return PFS_ERR_NOPACK;
      *max_files = 16;
-@@ -1777,9 +2100,9 @@ s32 func_8008B708(void* P32 pfs, s32* P32 max_files, s32* P32 used) {  // osPfsN
+@@ -1789,9 +2095,9 @@ s32 func_8008B708(void* P32 pfs, s32* P32 max_files, s32* P32 used) {  // osPfsN
      for (PakFile& p : gPak) *used += p.used;
      return 0;
  }
@@ -3232,7 +3216,7 @@ index b130044..3cf75c7 100644
  
  // ================================================================ rumble
  // On the N64 a controller held a Controller Pak or a Rumble Pak, not both. The port keeps the Controller Pak in
-@@ -1817,7 +2140,9 @@ struct ALHeap {
+@@ -1829,7 +2135,9 @@ struct ALHeap {
      s32 len;
      s32 count;
  };
@@ -3243,7 +3227,7 @@ index b130044..3cf75c7 100644
      hp->base = hp->cur = base;
      hp->len = len;
      hp->count = 0;
-@@ -1841,7 +2166,8 @@ u32 xg2_io_read32(u32 addr) {
+@@ -1853,7 +2161,8 @@ u32 xg2_io_read32(u32 addr) {
      }
  }
  s32 func_800866E8(u32 freq) { return (s32)freq; }  // osAiSetFrequency
@@ -3253,7 +3237,7 @@ index b130044..3cf75c7 100644
      if (TestOn()) {
          gAiQueued += (long long)(len / 4) * 1000;
          if (xg2_test_mode() == 2) xg2_audio_play(buf, len);  // (a replay runs faster than real time: not played)
-@@ -1871,41 +2197,53 @@ void* _ReturnAddress(void);
+@@ -1883,41 +2192,53 @@ void* _ReturnAddress(void);
  void xg2_mtx_tag(void* m, void* caller);
  void xg2_lookat_tag(void* l, void* caller);
  #define XG2_TAG(m) xg2_mtx_tag((m), _ReturnAddress())
@@ -3321,7 +3305,7 @@ index b130044..3cf75c7 100644
      MtxF mf;
      MtxIdentF(mf);
      mf[0][0] = 2 / (r - l);
-@@ -1960,7 +2298,9 @@ void xg2_hud_box_to_edges(void* view, s32* box) {
+@@ -1972,7 +2293,9 @@ void xg2_hud_box_to_edges(void* view, s32* box) {
      if (v[0] <= 8) box[0] -= e;
      if (v[0] + v[2] >= 312) box[1] += e;
  }
@@ -3332,7 +3316,7 @@ index b130044..3cf75c7 100644
      // widescreen: the game asks for 4:3 (aspect 1.33); widen it to the picture's shape so the game itself draws
      // and keeps what is at the sides (the renderer then leaves 3D unsquashed, see GfxSpVertex)
      if (Fast::gXg2WidePerspective) {
-@@ -1990,15 +2330,18 @@ void func_8007B118(s32* P32 m, u16* P32 perspNorm, f32 fovy, f32 aspect, f32 n,
+@@ -2002,15 +2325,18 @@ void func_8007B118(s32* P32 m, u16* P32 perspNorm, f32 fovy, f32 aspect, f32 n,
      XG2_TAG(m);
  }
  
@@ -3353,7 +3337,7 @@ index b130044..3cf75c7 100644
      MtxF mf;
      f32 right[3], up[3];
      LookAtF(mf, xe, ye, ze, xa, ya, za, xu, yu, zu, right, up);
-@@ -2013,20 +2356,25 @@ void func_8007A6D8(s32* P32 m, u8* P32 l, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya
+@@ -2025,20 +2351,25 @@ void func_8007A6D8(s32* P32 m, u8* P32 l, f32 xe, f32 ye, f32 ze, f32 xa, f32 ya
      xg2_lookat_tag(l, _ReturnAddress());  // high frame rate: the reflection directions are blended too
  }
  
@@ -3383,7 +3367,7 @@ index b130044..3cf75c7 100644
      MtxF mf;
      MtxIdentF(mf);
      mf[0][0] = x;
-@@ -2035,7 +2383,8 @@ void func_8007B55C(s32* P32 m, f32 x, f32 y, f32 z) {  // guScale
+@@ -2047,7 +2378,8 @@ void func_8007B55C(s32* P32 m, f32 x, f32 y, f32 z) {  // guScale
      MtxF2L(mf, m);
      XG2_TAG(m);
  }
@@ -3393,7 +3377,7 @@ index b130044..3cf75c7 100644
      MtxF mf;
      MtxIdentF(mf);
      mf[3][0] = x;
-@@ -2050,10 +2399,11 @@ static void PositionF(MtxRow* mf, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32
+@@ -2062,10 +2394,11 @@ static void PositionF(MtxRow* mf, f32 r, f32 p, f32 h, f32 s, f32 x, f32 y, f32
      mf[3][1] = y;
      mf[3][2] = z;
  }
@@ -3409,7 +3393,7 @@ index b130044..3cf75c7 100644
      PositionF(mf, r, p, h, s, x, y, z);
      MtxF2L(mf, m);
 diff --git a/port/src/version.h b/port/src/version.h
-index c2de8f5..6b8fdbb 100644
+index 00d3e7f..6fdbe69 100644
 --- a/port/src/version.h
 +++ b/port/src/version.h
 @@ -7,4 +7,4 @@

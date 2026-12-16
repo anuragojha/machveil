@@ -17,7 +17,7 @@ ENGINE_DIR="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$
 LUS_DIR="$ENGINE_DIR/port/libultraship"
 
 XG2_DECOMP_REPO="${XG2_DECOMP_REPO:-https://github.com/jrnelluc/xg2-decomp.git}"
-XG2_DECOMP_COMMIT="ccdb370915a1352022ba20c433329c05e4c4b3a3"
+XG2_DECOMP_COMMIT="359ee85ebd18d80f11dda5e79478cf9d625508ee"
 
 LUS_REPO="${LUS_REPO:-https://github.com/Kenix3/libultraship.git}"
 LUS_COMMIT="c6ecfdb491cc3a0d08aa04eff2f17f0bf5946297"
@@ -41,6 +41,15 @@ ensure_pinned_repo() {
 
     local head_commit
     head_commit="$(git -C "$target_dir" rev-parse HEAD)"
+    if [ "$head_commit" != "$pinned_commit" ]; then
+        if ! git -C "$target_dir" cat-file -e "${pinned_commit}^{commit}" 2>/dev/null; then
+            echo "[bootstrap] Fetching $label updates from origin..."
+            git -C "$target_dir" fetch --quiet origin
+        fi
+        git -C "$target_dir" reset --hard --quiet
+        git -C "$target_dir" -c advice.detachedHead=false checkout --force --quiet "$pinned_commit"
+        head_commit="$(git -C "$target_dir" rev-parse HEAD)"
+    fi
     if [ "$head_commit" != "$pinned_commit" ]; then
         echo "error: $label at $target_dir is at $head_commit (expected $pinned_commit)" >&2
         exit 1

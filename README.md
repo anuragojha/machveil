@@ -2,7 +2,7 @@
 
 Unofficial native `arm64` Apple platform engineering suite—spanning **macOS** (`MachVeil.app`, Metal + EDR), **iOS & Foldable Dual-Pane Cockpit** (`MachVeilDuo.app`), **Apple Watch** (`MachVeilWatch.app` paired controller + standalone `320×240` ARM NEON software rasterizer), and four reusable MIT packages.
 
-Based on **[`jrnelluc`](https://github.com/jrnelluc)**'s **[SkylineDrop (`jrnelluc/xg2-decomp`)](https://github.com/jrnelluc/xg2-decomp)** (`v1.0.2`)—the byte-matching decompilation and native Windows, Linux, and Steam Deck port—with deep gratitude to `jrnelluc` for the upstream decompilation, 64-bit `P32` architecture, and deterministic verification suite.
+Based on **[`jrnelluc`](https://github.com/jrnelluc)**'s **[SkylineDrop (`jrnelluc/xg2-decomp`)](https://github.com/jrnelluc/xg2-decomp)** (`v1.0.3`)—the byte-matching decompilation and native Windows, Linux, and Steam Deck port—with deep gratitude to `jrnelluc` for the upstream decompilation, 64-bit `P32` architecture, and deterministic verification suite.
 
 > **Unofficial & Non-Affiliated Project**
 >
@@ -68,7 +68,7 @@ machveil/
 ## Quickstart
 
 ### 1. Bootstrap Upstream Engine Sources
-Clones `jrnelluc/xg2-decomp` (`ccdb3709...`) and `Kenix3/libultraship` (`c6ecfdb4...`) into gitignored `engine/xg2-decomp/`, applies `patches/*.patch` and local AArch64 pointer transforms, verifies full checkout state digests, and installs `packages/Ptr32Arm64` and `engine/apple_port`:
+Clones `jrnelluc/xg2-decomp` (`359ee85e...`) and `Kenix3/libultraship` (`c6ecfdb4...`) into gitignored `engine/xg2-decomp/`, applies `patches/*.patch` and local AArch64 pointer transforms, verifies full checkout state digests, and installs `packages/Ptr32Arm64` and `engine/apple_port`:
 
 ```bash
 ./scripts/bootstrap_engine.sh

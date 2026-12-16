@@ -20,6 +20,7 @@ typedef int64_t zip_int64_t;
 typedef uint64_t zip_uint64_t;
 
 #define ZIP_RDONLY 1
+#define ZIP_STAT_NAME 0x0001u
 #define ZIP_STAT_SIZE 0x0004u
 
 typedef struct zip_error {
@@ -28,6 +29,7 @@ typedef struct zip_error {
 
 typedef struct zip_stat {
     uint64_t valid;
+    const char* name;
     uint64_t size;
 } zip_stat_t;
 
@@ -43,6 +45,7 @@ typedef struct xg2_zip_entry {
     uint32_t comp_size;
     uint32_t uncomp_size;
     size_t data_offset;
+    char* name;
 } xg2_zip_entry_t;
 
 typedef struct zip {
@@ -50,6 +53,16 @@ typedef struct zip {
     xg2_zip_entry_t* entries;
     size_t count;
 } zip_t;
+
+static inline void xg2_zip_free_entries(zip_t* z) {
+    if (!z || !z->entries) return;
+    for (size_t i = 0; i < z->count; i++) {
+        free(z->entries[i].name);
+    }
+    free(z->entries);
+    z->entries = NULL;
+    z->count = 0;
+}
 
 typedef struct zip_file {
     uint8_t* buf;
@@ -139,7 +152,7 @@ static inline zip_t* zip_open_from_source(zip_source_t* src, int flags, zip_erro
     size_t parsed = 0;
     while (parsed < numEntries) {
         if (cur + 46u > cdEnd || xg2_zip_le32(d + cur) != 0x02014B50u) {
-            free(z->entries);
+            xg2_zip_free_entries(z);
             free(z);
             return NULL;
         }
@@ -154,14 +167,23 @@ static inline zip_t* zip_open_from_source(zip_source_t* src, int flags, zip_erro
         const uint32_t lfhOff = xg2_zip_le32(d + cur + 42);
         const size_t entryAdvance = 46u + (size_t)fnLen + (size_t)exLen + (size_t)cmLen;
         if ((gpFlags & 0x0001u) != 0 || cur + entryAdvance > cdEnd) {
-            free(z->entries);
+            xg2_zip_free_entries(z);
             free(z);
             return NULL;
         }
+        char* entryName = (char*)malloc((size_t)fnLen + 1u);
+        if (!entryName) {
+            xg2_zip_free_entries(z);
+            free(z);
+            return NULL;
+        }
+        if (fnLen > 0) memcpy(entryName, d + cur + 46u, fnLen);
+        entryName[fnLen] = '\0';
         cur += entryAdvance;
 
         if ((uint64_t)lfhOff + 30u > (uint64_t)cdOff || xg2_zip_le32(d + lfhOff) != 0x04034B50u) {
-            free(z->entries);
+            free(entryName);
+            xg2_zip_free_entries(z);
             free(z);
             return NULL;
         }
@@ -169,7 +191,8 @@ static inline zip_t* zip_open_from_source(zip_source_t* src, int flags, zip_erro
         const uint16_t lExLen = xg2_zip_le16(d + lfhOff + 28);
         const uint64_t dataOff64 = (uint64_t)lfhOff + 30ull + (uint64_t)lFnLen + (uint64_t)lExLen;
         if (dataOff64 + (uint64_t)csize > (uint64_t)cdOff) {
-            free(z->entries);
+            free(entryName);
+            xg2_zip_free_entries(z);
             free(z);
             return NULL;
         }
@@ -179,12 +202,13 @@ static inline zip_t* zip_open_from_source(zip_source_t* src, int flags, zip_erro
         z->entries[z->count].comp_size = csize;
         z->entries[z->count].uncomp_size = usize;
         z->entries[z->count].data_offset = (size_t)dataOff64;
+        z->entries[z->count].name = entryName;
         z->count++;
         parsed++;
     }
 
     if (cur != cdEnd) {
-        free(z->entries);
+        xg2_zip_free_entries(z);
         free(z);
         return NULL;
     }
@@ -199,7 +223,8 @@ static inline zip_int64_t zip_get_num_entries(zip_t* z, int flags) {
 static inline int zip_stat_index(zip_t* z, zip_uint64_t idx, int flags, zip_stat_t* st) {
     (void)flags;
     if (!z || !st || idx >= z->count) return -1;
-    st->valid = ZIP_STAT_SIZE;
+    st->valid = ZIP_STAT_NAME | ZIP_STAT_SIZE;
+    st->name = z->entries[idx].name;
     st->size = z->entries[idx].uncomp_size;
     return 0;
 }
@@ -283,7 +308,7 @@ static inline int zip_fclose(zip_file_t* f) {
 
 static inline int zip_close(zip_t* z) {
     if (!z) return -1;
-    free(z->entries);
+    xg2_zip_free_entries(z);
     zip_source_free(z->src);
     free(z);
     return 0;

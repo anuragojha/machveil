@@ -15,6 +15,7 @@ typedef int64_t zip_int64_t;
 typedef uint64_t zip_uint64_t;
 
 #define ZIP_RDONLY 1
+#define ZIP_STAT_NAME 0x0001u
 #define ZIP_STAT_SIZE 0x0004u
 
 typedef struct zip_error { int dummy; } zip_error_t;
@@ -23,6 +24,7 @@ typedef struct zip { int dummy; } zip_t;
 typedef struct zip_file { int dummy; } zip_file_t;
 typedef struct zip_stat {
     uint64_t valid;
+    const char* name;
     uint64_t size;
 } zip_stat_t;
 
@@ -37,7 +39,7 @@ static inline zip_t* zip_open_from_source(zip_source_t* s, int fl, zip_error_t* 
 }
 static inline zip_int64_t zip_get_num_entries(zip_t* z, int fl) { (void)z; (void)fl; return 0; }
 static inline int zip_stat_index(zip_t* z, zip_uint64_t i, int fl, zip_stat_t* st) {
-    (void)z; (void)i; (void)fl; if (st) { st->valid = 0; st->size = 0; } return -1;
+    (void)z; (void)i; (void)fl; if (st) { st->valid = 0; st->name = NULL; st->size = 0; } return -1;
 }
 static inline zip_file_t* zip_fopen_index(zip_t* z, zip_uint64_t i, int fl) {
     (void)z; (void)i; (void)fl; return NULL;
