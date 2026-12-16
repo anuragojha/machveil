@@ -1,5 +1,6 @@
-# Bootstrapped upstream engine & local verification evidence (never tracked in git)
+# Bootstrapped upstream engine, PR staging & local verification evidence (never tracked in git)
 engine/xg2-decomp/
+engine/upstream-pr-xg2-decomp/
 evidence/
 
 # Never commit ROMs, saves, or extracted cartridge assets

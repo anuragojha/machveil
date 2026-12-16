@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/bootstrap_engine.sh
 # Idempotently clones pinned upstream engine repositories into engine/xg2-decomp/ (gitignored),
-# applies MachVeil's Apple Silicon / Metal / EDR patches and local 64->32 pointer transforms,
+# applies MachVeil's Apple Silicon / Metal patches and local 64->32 pointer transforms,
 # installs first-party Apple overlay sources from packages/Ptr32Arm64 and engine/apple_port,
 # and verifies the complete resulting checkout diff state via SHA-256 stamps.
 #
@@ -101,25 +101,20 @@ compute_live_state_digest() {
             "$ENGINE_DIR/port/patches/libultraship.patch" \
             "$LUS_APPLE_PATCH" \
             "$REPO_ROOT/packages/Ptr32Arm64/src/xg2_ptr32.cpp" \
-            "$REPO_ROOT/engine/apple_port/apple_bridge.cpp" \
-            "$REPO_ROOT/engine/apple_port/build_macos.sh" \
-            "$REPO_ROOT/include/xg2_apple_bridge.h" | awk '{print $1}'
+            "$REPO_ROOT/engine/apple_port/build_macos.sh" | awk '{print $1}'
         git -C "$ENGINE_DIR" diff HEAD -- . ':!port/clang/xg2_ptr32.cpp' | shasum -a 256 | awk '{print $1}'
         git -C "$LUS_DIR" diff HEAD | shasum -a 256 | awk '{print $1}'
         shasum -a 256 \
             "$ENGINE_DIR/port/clang/xg2_ptr32.cpp" \
-            "$ENGINE_DIR/port/src/apple_bridge.cpp" \
-            "$ENGINE_DIR/port/build_macos.sh" \
-            "$ENGINE_DIR/port/include/xg2_apple_bridge.h" | awk '{print $1}'
+            "$ENGINE_DIR/port/build_macos.sh" | awk '{print $1}'
     } | shasum -a 256 | awk '{print $1}'
 }
 
 install_overlays() {
-    mkdir -p "$ENGINE_DIR/port/clang" "$ENGINE_DIR/port/src" "$ENGINE_DIR/port/include"
+    mkdir -p "$ENGINE_DIR/port/clang"
+    rm -f "$ENGINE_DIR/port/src/apple_bridge.cpp" "$ENGINE_DIR/port/include/xg2_apple_bridge.h"
     cp -f "$REPO_ROOT/packages/Ptr32Arm64/src/xg2_ptr32.cpp" "$ENGINE_DIR/port/clang/xg2_ptr32.cpp"
-    cp -f "$REPO_ROOT/engine/apple_port/apple_bridge.cpp" "$ENGINE_DIR/port/src/apple_bridge.cpp"
     cp -f "$REPO_ROOT/engine/apple_port/build_macos.sh" "$ENGINE_DIR/port/build_macos.sh"
-    cp -f "$REPO_ROOT/include/xg2_apple_bridge.h" "$ENGINE_DIR/port/include/xg2_apple_bridge.h"
     chmod +x "$ENGINE_DIR/port/build_macos.sh"
 }
 

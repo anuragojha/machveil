@@ -38,6 +38,7 @@ CANONICAL_Z64_SHA256 = "0b5d9904cf45a92396396308506da0ae258afe44a902c96e50d0ff49
 
 FORBIDDEN_DIR_PREFIXES = (
     "engine/xg2-decomp/",
+    "engine/upstream-pr-xg2-decomp/",
     "evidence/",
     "build/",
     ".build/",

@@ -464,6 +464,7 @@ compile_port_cxx() {
     local extra_flags=("$@")
     local extra_joined="${extra_flags[*]:-}"
     local src="$PORT_DIR/$rel"
+    if [[ "$rel" == /* ]]; then src="$rel"; fi
     local base
     base="$(basename "$rel")"
     local obj="$RUNTIME_OBJ_DIR/${idx}_${base}.o"
@@ -479,6 +480,7 @@ compile_port_c() {
     local idx="$1"
     local rel="$2"
     local src="$PORT_DIR/$rel"
+    if [[ "$rel" == /* ]]; then src="$rel"; fi
     local base
     base="$(basename "$rel")"
     local obj="$RUNTIME_OBJ_DIR/${idx}_${base}.o"
@@ -494,6 +496,7 @@ compile_port_asm() {
     local idx="$1"
     local rel="$2"
     local src="$PORT_DIR/$rel"
+    if [[ "$rel" == /* ]]; then src="$rel"; fi
     local base
     base="$(basename "$rel")"
     local obj="$RUNTIME_OBJ_DIR/${idx}_${base}.o"
@@ -520,7 +523,7 @@ compile_port_c   "05" "src/gamecode.c"
 compile_port_cxx "06" "src/flarez.cpp" "-Dxg2_flare_zbuf=xg2_flare_zbuf_legacy320"
 compile_port_cxx "07" "src/testmode.cpp"
 compile_port_cxx "08" "src/posix.cpp"
-compile_port_cxx "09" "src/apple_bridge.cpp"
+compile_port_cxx "09" "$REPO_ROOT/engine/apple_port/apple_bridge.cpp"
 compile_port_c   "10" "src/audio_alsyn.c"
 compile_port_c   "11" "src/audio_alfilters.c"
 compile_port_c   "12" "src/audio_alseq.c"

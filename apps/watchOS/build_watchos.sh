@@ -166,7 +166,7 @@ EOF
     "$PORT_DIR/src/flarez.cpp"
     "$PORT_DIR/src/pcmusic.cpp"
     "$PORT_DIR/src/pcsfx.cpp"
-    "$PORT_DIR/src/apple_bridge.cpp"
+    "$REPO_ROOT/engine/apple_port/apple_bridge.cpp"
     "$PORT_DIR/src/posix.cpp"
   )
 

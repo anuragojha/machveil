@@ -1,5 +1,5 @@
 #!/bin/bash
-# Configure and build the native Apple Silicon (arm64 + Metal + EDR) macOS port of MachVeil
+# Configure and build the native Apple Silicon (arm64 + Metal) macOS port of MachVeil
 # into $XG2_BUILD_DIR (default port/build-macos), plus a Retina macOS app bundle MachVeil.app.
 set -euo pipefail
 
@@ -44,6 +44,9 @@ cd "$ROOT"
 python3 "$PORT/gen_sources.py"
 python3 "$PORT/gen_stubs.py"
 python3 "$PORT/gen_data.py"
+if [ -d "$PORT/libultraship/.git" ] && [ -f "$PORT/patches/libultraship.patch" ] && git -C "$PORT/libultraship" apply --check "$PORT/patches/libultraship.patch" > /dev/null 2>&1; then
+    git -C "$PORT/libultraship" apply "$PORT/patches/libultraship.patch"
+fi
 
 for subcache in "$BUILD/_deps/"*-subbuild/CMakeCache.txt; do
     if [ -f "$subcache" ] && ! grep -Fq "CMAKE_HOME_DIRECTORY:INTERNAL=$BUILD/_deps/" "$subcache" 2>/dev/null; then
@@ -51,11 +54,11 @@ for subcache in "$BUILD/_deps/"*-subbuild/CMakeCache.txt; do
         break
     fi
 done
-if [ -f "$BUILD/CMakeCache.txt" ] && ! grep -Fq "CMAKE_HOME_DIRECTORY:INTERNAL=$PORT" "$BUILD/CMakeCache.txt" 2>/dev/null; then
+if [ -f "$BUILD/CMakeCache.txt" ] && { ! grep -Fq "CMAKE_HOME_DIRECTORY:INTERNAL=$PORT" "$BUILD/CMakeCache.txt" 2>/dev/null || ! grep -q "^CMAKE_OSX_DEPLOYMENT_TARGET:STRING=14.0$" "$BUILD/CMakeCache.txt" 2>/dev/null; }; then
     rm -rf "$BUILD/CMakeCache.txt" "$BUILD/CMakeFiles" "$BUILD/build.ninja" "$BUILD/.ninja_deps" "$BUILD/.ninja_log" "$BUILD/cmake_install.cmake" "$BUILD/libultraship/CMakeFiles" "$BUILD/libultraship/cmake_install.cmake" "$BUILD/_deps/"*-subbuild "$BUILD/_deps/"*-build
 fi
 
-if [ ! -f "$BUILD/CMakeCache.txt" ] || ! grep -q "^CMAKE_OSX_DEPLOYMENT_TARGET:STRING=26.0$" "$BUILD/CMakeCache.txt" 2>/dev/null; then
+if [ ! -f "$BUILD/CMakeCache.txt" ] || ! grep -q "^CMAKE_OSX_DEPLOYMENT_TARGET:STRING=14.0$" "$BUILD/CMakeCache.txt" 2>/dev/null; then
     EXTRA=()
     for dep in imgui metalcpp monocypher prism threadpool; do
         src="$PORT/build-macos/_deps/$dep-src"
@@ -67,7 +70,7 @@ if [ ! -f "$BUILD/CMakeCache.txt" ] || ! grep -q "^CMAKE_OSX_DEPLOYMENT_TARGET:S
     cmake -S "$PORT" -B "$BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_OSX_ARCHITECTURES=arm64 \
-        -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
         -DCMAKE_OSX_SYSROOT="$SDKROOT" \
         -DCMAKE_PREFIX_PATH="/opt/homebrew" \
         -DCMAKE_C_COMPILER="$CC" \
@@ -115,7 +118,7 @@ cat > "$APP/Contents/Info.plist" << 'PLIST'
     <key>CFBundleVersion</key>
     <string>103</string>
     <key>LSMinimumSystemVersion</key>
-    <string>15.0</string>
+    <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
